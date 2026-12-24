@@ -16,6 +16,41 @@
   const SECRETS_KEY = 'rongxue-secrets-v1';
   const ACHIEVEMENTS = Secrets.ACHIEVEMENTS;
   const ACHIEVEMENT_MAP = new Map(ACHIEVEMENTS.map((item) => [item.id, item]));
+  const TUTORIAL_ROUNDS = 4;
+  const TUTORIAL_STEPS = [
+    {
+      action: 'draw',
+      icon: 'gift',
+      label: '拆新',
+      title: '先拆一件新雪礼',
+      body: '点下方「拆新」，从雪堆里取一件。这个行动不花交换券。',
+      tip: '顶部的「剩余回合」就是蜡烛还能烧多久，燃尽就结算。雪堆里的礼物，基础价值暂时保密。'
+    },
+    {
+      action: 'open',
+      icon: 'eye',
+      label: '拆开看',
+      title: '拆开看看它值多少',
+      body: '点「拆开看」，再点你手里那件雪礼。',
+      tip: '拆开后公开基础价值，当回合不融化。卡片上的「暴露」是已暴露回合数，「下回合」是下回合末预计融化。'
+    },
+    {
+      action: 'seal',
+      icon: 'seal',
+      label: '封存',
+      title: '把看过的温暖锁起来',
+      body: '点「封存」，把刚拆开的那件雪礼封好。',
+      tip: '封存后价值锁定、不再融化，也不能再被偷或交换；每人最多封存 2 件。'
+    },
+    {
+      action: 'swap',
+      icon: 'swap',
+      label: '交换',
+      title: '用一张交换券，换一件礼物',
+      body: '点「交换」，再从雪灵老师手里选一件。',
+      tip: '交换要花 1 张交换券；被换走的人会得到 1 张。礼物第二次被偷时会破损。'
+    }
+  ];
   const ACTION_ORDER = ['draw', 'open', 'swap', 'seal'];
   const ACTION_META = {
     draw: {
@@ -61,6 +96,7 @@
     headerRulesBtn: $('#headerRulesBtn'),
     headerRestartBtn: $('#headerRestartBtn'),
     turnBar: $('#turnBar'),
+    tutorialPanel: $('#tutorialPanel'),
     players: $('#players'),
     candleCard: $('#candleCard'),
     logList: $('#logList'),
@@ -84,6 +120,7 @@
   let aiTimer = null;
   let aiThinking = false;
   let aiSeats = new Set();
+  let tutorialMode = false;
   let overlayHideTimer = null;
   let lastLogCount = -1;
   let lastConfig = { playerCount: 4, names: E.DEFAULT_NAMES.slice(), mode: 'ai' };
@@ -472,6 +509,9 @@
             <button class="btn btn--primary btn--large" type="button" data-modal-action="start" data-autofocus>
               <span>开始交换</span>${icon('arrow-right')}
             </button>
+            <button class="btn btn--ghost btn--large btn--tutorial" type="button" data-modal-action="tutorial" title="4 回合雪夜小课" aria-label="新手引导：4 回合雪夜小课">
+              ${icon('sparkle')}<span>新手引导</span>
+            </button>
             <button class="btn btn--ghost btn--large" type="button" data-modal-action="rules">
               ${icon('book')}<span>先读规则</span>
             </button>
@@ -500,6 +540,7 @@
       dismissible: false,
       focusSelector: '#modalTitle',
       actions: {
+        tutorial: () => startTutorial(),
         start: () => openSetup({
           count: lastConfig.playerCount,
           names: lastConfig.names,
@@ -1026,6 +1067,7 @@
 
   function startNewGame(playerCount, names, mode) {
     clearTransitionTimers();
+    tutorialMode = false;
     gameMeta = freshGameMeta();
     aiSeats = mode === 'ai'
       ? new Set(Array.from({ length: playerCount }, (_, index) => index).filter((index) => index !== 0))
@@ -1054,6 +1096,94 @@
     handleTurnStart();
   }
 
+  function startTutorial() {
+    clearTransitionTimers();
+    tutorialMode = true;
+    gameMeta = freshGameMeta();
+    aiSeats = new Set([1]);
+    busy = false;
+    armedAction = null;
+    pendingAction = null;
+    lastLogCount = -1;
+    state = E.createGame({
+      playerCount: 2,
+      names: ['你', '雪灵老师'],
+      startPlayer: 0,
+      rng: Math.random
+    });
+    state.totalRounds = TUTORIAL_ROUNDS;
+    state.roundsLeft = TUTORIAL_ROUNDS;
+    // 小课是特别准备的一局：让你亲手拆到一件高分雪礼，老师只拿小分值雪礼。
+    // 这样第一次结算时更容易得到正反馈；正式对局的数值仍完全随机。
+    const highGiftId = state.pile[0];
+    for (const gift of state.gifts) {
+      if (gift.id === highGiftId) {
+        gift.packaging = 'thin';
+        gift.baseValue = 8;
+        gift.value = 8;
+      } else {
+        gift.baseValue = 1;
+        gift.value = 1;
+      }
+    }
+    E.beginTurn(state);
+    gameStarted = true;
+    closeAllConfetti();
+    els.app.hidden = false;
+    els.app.inert = false;
+    renderAll({ forceLogScroll: true });
+    closeModal({ restoreFocus: false });
+    window.scrollTo(0, 0);
+    setTimeout(() => {
+      if (tutorialMode && state) showToast('雪夜小课 · 4 回合，跟着上方提示走', 'sparkle', 3200);
+    }, 240);
+    handleTurnStart();
+  }
+
+  function exitTutorial() {
+    if (!tutorialMode) return;
+    clearTransitionTimers();
+    tutorialMode = false;
+    state = null;
+    gameStarted = false;
+    aiSeats = new Set();
+    busy = false;
+    armedAction = null;
+    pendingAction = null;
+    closeAllConfetti();
+    if (modal.open) closeModal({ restoreFocus: false });
+    els.app.inert = false;
+    els.app.hidden = true;
+    openWelcome();
+  }
+
+  function leaveTutorialForSetup() {
+    if (!tutorialMode) return;
+    clearTransitionTimers();
+    tutorialMode = false;
+    state = null;
+    gameStarted = false;
+    aiSeats = new Set();
+    busy = false;
+    armedAction = null;
+    pendingAction = null;
+    closeAllConfetti();
+    els.app.inert = false;
+    els.app.hidden = true;
+    openSetup({
+      count: lastConfig.playerCount,
+      names: lastConfig.names,
+      mode: lastConfig.mode,
+      returnTo: 'welcome'
+    });
+  }
+
+  function tutorialRequiredAction() {
+    if (!tutorialMode || !state || state.phase !== 'await' || state.active !== 0) return null;
+    const index = Math.max(0, Math.min(TUTORIAL_STEPS.length - 1, state.round - 1));
+    return TUTORIAL_STEPS[index].action;
+  }
+
   /* ============================================================
    * 回合推进与触发弹窗
    * ========================================================== */
@@ -1077,9 +1207,13 @@
     return null;
   }
 
+  function aiCallName(player) {
+    return player.name.startsWith('雪灵') ? player.name : `雪灵 ${player.name}`;
+  }
+
   function aiActionSummary(player, action, gift, beforeOwnerName) {
     if (!gift) return '';
-    const prefix = `雪灵 ${player.name}`;
+    const prefix = aiCallName(player);
     if (action === 'draw') return `${prefix} 拆新，取走「${gift.name}」`;
     if (action === 'open') return `${prefix} 拆开「${gift.name}」：${gift.value} 分`;
     if (action === 'seal') return `${prefix} 封存「${gift.name}」：锁定 ${gift.value} 分`;
@@ -1098,12 +1232,18 @@
     }
 
     const player = activePlayer();
-    let move = SnowAI.chooseMove(state, {
-      rng: Math.random,
-      humanId: 0,
-      role: 'ai',
-      preset: 'gentle'
-    });
+    let move;
+    if (tutorialMode) {
+      const teacherLegal = E.legalActions(state, state.active);
+      move = teacherLegal.draw && teacherLegal.draw.ok ? { action: 'draw', giftId: null } : firstLegalMove();
+    } else {
+      move = SnowAI.chooseMove(state, {
+        rng: Math.random,
+        humanId: 0,
+        role: 'ai',
+        preset: 'gentle'
+      });
+    }
     let beforeOwnerName = '';
     let result = null;
 
@@ -1170,15 +1310,15 @@
       if (activeIsAi()) {
         const player = activePlayer();
         if (state.phase === 'safety') {
-          showToast(`雪灵 ${player.name} 触发空手保底，获得 1 张交换券并跳过行动`, 'ticket', 2400);
+          showToast(`${aiCallName(player)} 触发空手保底，获得 1 张交换券并跳过行动`, 'ticket', 2400);
         } else {
-          showToast(`雪灵 ${player.name} 没有可执行的行动，跳过本次行动`, 'snow', 2200);
+          showToast(`${aiCallName(player)} 没有可执行的行动，跳过本次行动`, 'snow', 2200);
         }
         busy = true;
         renderAll();
         scheduleAdvance(AI_SKIP_MS);
       } else if (state.phase === 'safety') {
-        unlockAchievement('safety-net');
+        if (!tutorialMode) unlockAchievement('safety-net');
         openSafetyModal();
       } else {
         openBlockedModal();
@@ -1423,15 +1563,17 @@
     }
     armedAction = null;
 
-    gameMeta.actions.add(current.action);
-    if (gameMeta.actions.size >= 4) unlockAchievement('four-weathers');
-    if (current.action === 'seal') {
-      gameMeta.seals += 1;
-      if (gameMeta.seals >= 2) unlockAchievement('sealed-warmth');
-    }
-    if (current.action === 'swap' && swapBefore && swapBefore !== 'damaged') {
-      const afterTarget = E.getGift(state, current.giftId);
-      if (afterTarget && afterTarget.status === 'damaged') unlockAchievement('ice-breaker');
+    if (!tutorialMode) {
+      gameMeta.actions.add(current.action);
+      if (gameMeta.actions.size >= 4) unlockAchievement('four-weathers');
+      if (current.action === 'seal') {
+        gameMeta.seals += 1;
+        if (gameMeta.seals >= 2) unlockAchievement('sealed-warmth');
+      }
+      if (current.action === 'swap' && swapBefore && swapBefore !== 'damaged') {
+        const afterTarget = E.getGift(state, current.giftId);
+        if (afterTarget && afterTarget.status === 'damaged') unlockAchievement('ice-breaker');
+      }
     }
 
     busy = true;
@@ -1453,6 +1595,11 @@
 
   function armAction(action) {
     if (!state || state.phase !== 'await' || busy || modal.open || aiThinking || activeIsAi()) return;
+    const tutorialWanted = tutorialRequiredAction();
+    if (tutorialWanted && action !== tutorialWanted) {
+      showToast(`小课这一步，先试试「${ACTION_META[tutorialWanted].label}」。`, 'sparkle', 2400);
+      return;
+    }
     const legal = E.legalActions(state, state.active);
     if (!legal[action] || !legal[action].ok) {
       showToast(legal[action] ? legal[action].reason : '这个行动现在不能执行', 'alert');
@@ -1491,12 +1638,58 @@
     if (!state) return;
     const opts = options || {};
     renderTopCandle();
+    renderTutorial();
     renderTurnBar();
     renderPlayers(opts);
     renderCandle();
     renderLog(opts);
     renderDock();
     syncHeader();
+  }
+
+  function renderTutorial() {
+    if (!els.tutorialPanel) return;
+    if (!tutorialMode || !state || state.gameOver) {
+      els.tutorialPanel.hidden = true;
+      els.tutorialPanel.innerHTML = '';
+      return;
+    }
+    const stepIndex = Math.max(0, Math.min(TUTORIAL_STEPS.length - 1, state.round - 1));
+    const step = TUTORIAL_STEPS[stepIndex];
+    const humanTurn = state.phase === 'await' && state.active === 0 && !busy && !aiThinking;
+    let status = '稍等片刻…';
+    let statusClass = 'is-waiting';
+    if (humanTurn) {
+      status = '轮到你动手';
+      statusClass = 'is-ready';
+    } else if (state.phase === 'await' && activeIsAi()) {
+      status = aiThinking ? '雪灵老师正在想…' : '雪灵老师正在拆新…';
+    } else if (state.phase === 'acted' || state.phase === 'resolving' || busy) {
+      status = '做得好，等雪灵老师完成这一轮…';
+    }
+    const dots = TUTORIAL_STEPS.map((_, index) => {
+      const cls = index < stepIndex ? 'is-done' : index === stepIndex ? 'is-current' : '';
+      return `<span class="tutorial-panel__dot ${cls}"></span>`;
+    }).join('');
+    els.tutorialPanel.hidden = false;
+    els.tutorialPanel.innerHTML = `
+      <div class="tutorial-panel__top">
+        <div class="tutorial-panel__id">
+          <span class="tutorial-panel__badge">${icon('sparkle')} 雪夜小课</span>
+          <span class="tutorial-panel__dots" aria-hidden="true">${dots}</span>
+        </div>
+        <span class="tutorial-panel__status ${statusClass}">${esc(status)}</span>
+        <button class="mini-link tutorial-panel__exit" type="button" data-ui="exit-tutorial">退出小课</button>
+      </div>
+      <div class="tutorial-panel__body">
+        <span class="tutorial-panel__icon" aria-hidden="true">${icon(step.icon)}</span>
+        <div class="tutorial-panel__copy">
+          <p class="tutorial-panel__eyebrow">第 ${stepIndex + 1} / ${TUTORIAL_STEPS.length} 步 · ${step.label}</p>
+          <h2>${esc(step.title)}</h2>
+          <p class="tutorial-panel__lead">${esc(step.body)}</p>
+          <p class="tutorial-panel__tip">${icon('info')}<span>${esc(step.tip)}</span></p>
+        </div>
+      </div>`;
   }
 
   function syncHeader() {
@@ -1896,6 +2089,10 @@
     const legal = !isAiTurn && state.phase === 'await' && !busy && !aiThinking
       ? E.legalActions(state, state.active)
       : null;
+    const tutorialWanted = tutorialMode && !isAiTurn && state.phase === 'await' ? tutorialRequiredAction() : null;
+    const tutorialLock = tutorialWanted && legal && legal[tutorialWanted] && legal[tutorialWanted].ok
+      ? tutorialWanted
+      : null;
 
     let hint;
     let hintClass = '';
@@ -1920,13 +2117,15 @@
       hint = '空手保底已触发，跳过本次行动。';
     } else if (state.phase === 'blocked') {
       hint = '没有可执行的行动，跳过本次行动。';
+    } else if (tutorialLock) {
+      hint = `小课：先点「${ACTION_META[tutorialLock].label}」`;
     } else {
       hint = '本回合只能做一件事，四选一。';
     }
 
     const buttons = ACTION_ORDER.map((key) => {
       const meta = ACTION_META[key];
-      const enabled = Boolean(legal && legal[key] && legal[key].ok);
+      const enabled = Boolean(legal && legal[key] && legal[key].ok) && (!tutorialLock || key === tutorialLock);
       const reason = legal && legal[key] && legal[key].reason ? legal[key].reason : '';
       const pressed = armedAction === key;
       const hideHint = !enabled;
@@ -1934,15 +2133,19 @@
       if (hideHint) {
         if (isAiTurn) {
           smallText = aiThinking ? '雪灵思考中' : '雪灵行动中';
+        } else if (tutorialLock && key !== tutorialLock) {
+          smallText = '先完成当前小课';
         } else if (state.phase === 'await' && !busy) {
           smallText = reason || '当前不可用';
         } else {
           smallText = '等待回合推进';
         }
+      } else if (tutorialLock === key) {
+        smallText = '跟着小课做这一步';
       }
       return `
         <button
-          class="action-btn action-btn--${key}"
+          class="action-btn action-btn--${key}${tutorialLock === key ? ' is-tutorial-target' : ''}"
           type="button"
           data-mode="${key}"
           aria-pressed="${pressed}"
@@ -1968,7 +2171,8 @@
 
   function openSettlement() {
     if (!state || !state.settlement) return;
-    evaluateSettlementSecrets();
+    const isTutorial = tutorialMode;
+    if (!isTutorial) evaluateSettlementSecrets();
     const settlement = state.settlement;
     const winner = settlement.rankings.find((row) => row.rank === 1);
     const results = settlement.rankings.map((row) => {
@@ -2007,41 +2211,37 @@
         </article>`;
     }).join('');
 
-    showModal({
-      html: `
-        <div class="settle">
-          <div class="settle__hero">
-            <p class="eyebrow">THE CANDLE HAS BURNED OUT</p>
-            <h2 class="settle__title" id="modalTitle">雪停了，礼物留下了。</h2>
-            <p class="settle__sub">第 ${state.round} 回合 · 蜡烛燃尽 · 立即结算</p>
-            <div class="winner">
-              <div class="winner__crown">${icon('crown')}</div>
-              <div class="winner__token">${token(settlement.winnerId, 'token--lg')}</div>
-              <p class="winner__label">THIS YEAR'S MELTING WINNER</p>
-              <h3 class="winner__name">${esc(settlement.winnerName)}${playerIsAi(settlement.winnerId) ? aiBadge() : ''}</h3>
-              <p class="winner__score"><strong>${winner.total}</strong><span>分</span></p>
-              <p class="winner__rule">${esc(settlement.decidingText)}</p>
-            </div>
+    const settleEyebrow = isTutorial ? 'THE LITTLE LESSON IS COMPLETE' : 'THE CANDLE HAS BURNED OUT';
+    const settleTitle = isTutorial ? '雪夜小课，结业啦。' : '雪停了，礼物留下了。';
+    const settleSub = isTutorial
+      ? `第 ${state.round} 回合 · ${state.totalRounds} 回合小课结束 · 你已经走完四种行动`
+      : `第 ${state.round} 回合 · 蜡烛燃尽 · 立即结算`;
+    const winnerLabel = isTutorial ? 'THE LITTLE LESSON TOP SCORE' : "THIS YEAR'S MELTING WINNER";
+    const lessonRecap = isTutorial
+      ? `
+        <div class="settle__lesson">
+          <p class="settle__lesson-title">${icon('sparkle')} 小课回顾</p>
+          <div class="settle__lesson-grid">
+            <span><b>拆开看</b>：公开底价，当回合不融化。</span>
+            <span><b>封存</b>：锁定当前价值，每人最多 2 件。</span>
+            <span><b>交换</b>：花 1 张券；第二次被偷会破损。</span>
+            <span><b>结算</b>：封存 + 手中未封存 + 完整未封存每件 +1。</span>
           </div>
-          <div class="settle__body">
-            <div class="settle__section-head">
-              <h3>雪礼清单</h3>
-              <span>交换券不计分</span>
-            </div>
-            <div class="results">${results}</div>
-            <p class="settle__note">总分 = 封存礼物价值 + 手中未封存礼物当前价值 + 完整未封存礼物每件 +1 神秘加成。<br>平局依次比较：完整未封存礼物数量 → 封存件数 → 随机。</p>
-            ${settlementSecretLine()}
-            <div class="settle__actions">
-              <button class="btn btn--ghost" type="button" data-modal-action="board">留在棋盘</button>
-              <button class="btn btn--primary" type="button" data-modal-action="again" data-autofocus>再开一局</button>
-            </div>
-          </div>
-        </div>`,
-      variant: 'settlement',
-      kind: 'settlement',
-      dismissible: false,
-      focusSelector: '[data-modal-action="again"]',
-      actions: {
+          <p class="settle__lesson-note">正式对局是 8 回合、2–4 位玩家；下回合预计融化，就写在每张雪礼卡片上。</p>
+        </div>`
+      : '';
+    const settleActions = isTutorial
+      ? {
+        'tutorial-again': () => {
+          closeAllConfetti();
+          startTutorial();
+        },
+        'tutorial-start': () => {
+          closeAllConfetti();
+          leaveTutorialForSetup();
+        }
+      }
+      : {
         again: () => {
           closeAllConfetti();
           openSetup({
@@ -2057,7 +2257,50 @@
           closeAllConfetti();
           setTimeout(focusDock, 50);
         }
-      }
+      };
+
+    showModal({
+      html: `
+        <div class="settle">
+          <div class="settle__hero">
+            <p class="eyebrow">${settleEyebrow}</p>
+            <h2 class="settle__title" id="modalTitle">${settleTitle}</h2>
+            <p class="settle__sub">${settleSub}</p>
+            <div class="winner">
+              <div class="winner__crown">${icon('crown')}</div>
+              <div class="winner__token">${token(settlement.winnerId, 'token--lg')}</div>
+              <p class="winner__label">${winnerLabel}</p>
+              <h3 class="winner__name">${esc(settlement.winnerName)}${playerIsAi(settlement.winnerId) ? aiBadge() : ''}</h3>
+              <p class="winner__score"><strong>${winner.total}</strong><span>分</span></p>
+              <p class="winner__rule">${esc(settlement.decidingText)}</p>
+            </div>
+          </div>
+          <div class="settle__body">
+            <div class="settle__section-head">
+              <h3>雪礼清单</h3>
+              <span>交换券不计分</span>
+            </div>
+            <div class="results">${results}</div>
+            ${isTutorial
+              ? lessonRecap
+              : `<p class="settle__note">总分 = 封存礼物价值 + 手中未封存礼物当前价值 + 完整未封存礼物每件 +1 神秘加成。<br>平局依次比较：完整未封存礼物数量 → 封存件数 → 随机。</p>
+                 ${settlementSecretLine()}`}
+            ${isTutorial
+              ? `<div class="settle__actions">
+                   <button class="btn btn--ghost" type="button" data-modal-action="tutorial-again">再走一遍</button>
+                   <button class="btn btn--primary" type="button" data-modal-action="tutorial-start" data-autofocus>去正式对局</button>
+                 </div>`
+              : `<div class="settle__actions">
+                   <button class="btn btn--ghost" type="button" data-modal-action="board">留在棋盘</button>
+                   <button class="btn btn--primary" type="button" data-modal-action="again" data-autofocus>再开一局</button>
+                 </div>`}
+          </div>
+        </div>`,
+      variant: 'settlement',
+      kind: 'settlement',
+      dismissible: false,
+      focusSelector: isTutorial ? '[data-modal-action="tutorial-start"]' : '[data-modal-action="again"]',
+      actions: settleActions
     });
 
     setTimeout(() => burstConfetti(), 160);
@@ -2289,6 +2532,11 @@
     if (!ui) return;
     const action = ui.dataset.ui;
 
+    if (action === 'exit-tutorial') {
+      event.preventDefault();
+      exitTutorial();
+      return;
+    }
     if (action === 'open-letter') {
       event.preventDefault();
       openLetter({ from: 'welcome' });
@@ -2405,6 +2653,8 @@
       isModalOpen: () => modal.open,
       isBusy: () => busy,
       isAiThinking: () => aiThinking,
+      isTutorial: () => tutorialMode,
+      startTutorial,
       getArmedAction: () => armedAction,
       getAiSeats: () => Array.from(aiSeats),
       refresh: (options) => renderAll(options || { forceLogScroll: true }),
@@ -2414,6 +2664,7 @@
         clearTransitionTimers();
         if (modal.open) closeModal({ restoreFocus: false });
         state = next;
+        tutorialMode = false;
         aiSeats = new Set(options && Array.isArray(options.aiSeats) ? options.aiSeats : []);
         gameMeta = freshGameMeta();
         gameStarted = true;
