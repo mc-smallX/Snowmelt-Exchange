@@ -1,0 +1,2444 @@
+(function () {
+  'use strict';
+
+  const E = window.SnowSwapEngine;
+  const Art = window.SnowSwapArt;
+  const SnowAI = window.SnowSwapAI;
+  const Secrets = window.SnowSwapSecrets;
+  if (!E || !Art || !SnowAI || !Secrets) {
+    console.error('融雪交换：引擎、美术、雪灵或秘密模块未加载。');
+    return;
+  }
+
+  const AI_THINK_MS = 760;
+  const AI_SKIP_MS = 620;
+  const AI_ACTION_DELAY_MS = 560;
+  const SECRETS_KEY = 'rongxue-secrets-v1';
+  const ACHIEVEMENTS = Secrets.ACHIEVEMENTS;
+  const ACHIEVEMENT_MAP = new Map(ACHIEVEMENTS.map((item) => [item.id, item]));
+  const ACTION_ORDER = ['draw', 'open', 'swap', 'seal'];
+  const ACTION_META = {
+    draw: {
+      label: '拆新',
+      icon: 'gift',
+      hint: '从雪堆取一件',
+      target: ''
+    },
+    open: {
+      label: '拆开看',
+      icon: 'eye',
+      hint: '公开价值，开始融化',
+      target: '选择一件自己的完整礼物拆开'
+    },
+    swap: {
+      label: '交换',
+      icon: 'swap',
+      hint: '支付 1 券，换走礼物',
+      target: '选择其他玩家的一件未封存礼物'
+    },
+    seal: {
+      label: '封存',
+      icon: 'seal',
+      hint: '锁定价值，不可反悔',
+      target: '选择自己的一件未封存礼物封存'
+    }
+  };
+  const LOG_ICONS = {
+    round: 'snow',
+    action: 'gift',
+    melt: 'flame',
+    candle: 'flame',
+    safety: 'ticket',
+    block: 'alert',
+    settle: 'crown'
+  };
+  const $ = (selector, root) => (root || document).querySelector(selector);
+  const $$ = (selector, root) => Array.from((root || document).querySelectorAll(selector));
+
+  const els = {
+    app: $('#app'),
+    topCandle: $('#topCandle'),
+    headerRulesBtn: $('#headerRulesBtn'),
+    headerRestartBtn: $('#headerRestartBtn'),
+    turnBar: $('#turnBar'),
+    players: $('#players'),
+    candleCard: $('#candleCard'),
+    logList: $('#logList'),
+    dock: $('#dock'),
+    toastStack: $('#toastStack'),
+    secretToastStack: $('#secretToastStack'),
+    confetti: $('#confetti'),
+    overlay: $('#overlay'),
+    overlayScrim: $('#overlayScrim'),
+    modal: $('#modal'),
+    modalContent: $('#modalContent'),
+    snowCanvas: $('#snowCanvas')
+  };
+
+  let state = null;
+  let gameStarted = false;
+  let busy = false;
+  let armedAction = null;
+  let pendingAction = null;
+  let advanceTimer = null;
+  let aiTimer = null;
+  let aiThinking = false;
+  let aiSeats = new Set();
+  let overlayHideTimer = null;
+  let lastLogCount = -1;
+  let lastConfig = { playerCount: 4, names: E.DEFAULT_NAMES.slice(), mode: 'ai' };
+  let setupDraft = { count: 4, names: E.DEFAULT_NAMES.slice(), mode: 'ai', returnTo: 'welcome' };
+  let secretProgress = { unlocked: {} };
+  let gameMeta = freshGameMeta();
+  let modal = {
+    open: false,
+    dismissible: true,
+    kind: null,
+    onDismiss: null,
+    actions: {},
+    lastFocus: null
+  };
+  let snow = null;
+
+  /* ============================================================
+   * 转义与小组件
+   * ========================================================== */
+
+  const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  function esc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, (ch) => ESCAPES[ch]);
+  }
+  function attr(value) {
+    return esc(value);
+  }
+  function icon(name, className) {
+    return `<svg class="icon${className ? ` ${className}` : ''}" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-${name}"></use></svg>`;
+  }
+  function playerStyle(playerId) {
+    return Art.PLAYER_STYLES[playerId % Art.PLAYER_STYLES.length];
+  }
+  function token(playerId, extraClass) {
+    const style = playerStyle(playerId);
+    return `<span class="token${extraClass ? ` ${extraClass}` : ''}" style="--accent:${style.accent};--soft:${style.soft};--ink:${style.ink}" aria-hidden="true">${icon(style.icon)}</span>`;
+  }
+  function activeId() {
+    return state ? state.active : 0;
+  }
+  function activePlayer() {
+    return state ? state.players[activeId()] : null;
+  }
+  function playerName(playerId) {
+    return state && state.players[playerId] ? state.players[playerId].name : '';
+  }
+  function playerIsAi(playerId) {
+    return aiSeats.has(playerId);
+  }
+  function activeIsAi() {
+    return Boolean(state) && playerIsAi(state.active);
+  }
+  function humanCanAct() {
+    return Boolean(state) && !activeIsAi() && !aiThinking;
+  }
+  function aiBadge(extraClass) {
+    return `<span class="ai-badge${extraClass ? ` ${extraClass}` : ''}" title="由雪灵 AI 操作">${icon('snow')}雪灵</span>`;
+  }
+  function formatPackaging(gift) {
+    return gift.packaging === 'thin' ? '薄纸' : '保温';
+  }
+  function formatStatus(gift) {
+    return E.STATUS_LABEL[gift.status] || gift.status;
+  }
+
+  /* ============================================================
+   * 弹窗管理
+   * ========================================================== */
+
+  function focusableInModal() {
+    return $$(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      els.modalContent
+    ).filter((el) => el.offsetParent !== null || el.getClientRects().length > 0);
+  }
+
+  function showModal(options) {
+    const opts = options || {};
+    const wasOpen = modal.open;
+    const previousFocus = wasOpen ? modal.lastFocus : document.activeElement;
+    clearTimeout(overlayHideTimer);
+
+    els.modal.className = `modal modal--${opts.variant || 'confirm'}`;
+    els.modalContent.innerHTML = opts.html || '';
+    els.overlay.hidden = false;
+    els.overlay.dataset.kind = opts.kind || opts.variant || 'confirm';
+    document.body.classList.add('modal-open');
+    els.app.inert = true;
+
+    // 强制重排，让更换内容时也能重新播放入场动画。
+    void els.modal.offsetWidth;
+    els.modal.classList.add('is-entering');
+    void els.overlay.offsetWidth;
+    els.overlay.classList.add('is-open');
+
+    modal = {
+      open: true,
+      dismissible: opts.dismissible !== false,
+      kind: opts.kind || opts.variant || 'confirm',
+      onDismiss: typeof opts.onDismiss === 'function' ? opts.onDismiss : null,
+      actions: opts.actions || {},
+      lastFocus: previousFocus
+    };
+
+    requestAnimationFrame(() => {
+      if (!modal.open) return;
+      let target = opts.focusSelector ? els.modalContent.querySelector(opts.focusSelector) : null;
+      if (!target) target = els.modalContent.querySelector('[data-autofocus]');
+      if (!target) target = focusableInModal()[0];
+      if (!target) target = els.modal;
+      if (target && typeof target.focus === 'function') {
+        target.focus({ preventScroll: true });
+      }
+    });
+  }
+
+  function closeModal(options) {
+    const opts = options || {};
+    if (!modal.open) return;
+    const closing = modal;
+    const callback = opts.dismiss ? closing.onDismiss : null;
+
+    modal.open = false;
+    els.overlay.classList.remove('is-open');
+    els.modal.classList.remove('is-entering');
+    document.body.classList.remove('modal-open');
+    els.app.inert = false;
+
+    clearTimeout(overlayHideTimer);
+    overlayHideTimer = setTimeout(() => {
+      if (modal.open) return;
+      els.overlay.hidden = true;
+      if (
+        opts.restoreFocus !== false &&
+        closing.lastFocus &&
+        document.contains(closing.lastFocus) &&
+        typeof closing.lastFocus.focus === 'function'
+      ) {
+        closing.lastFocus.focus({ preventScroll: true });
+      }
+    }, 220);
+
+    if (callback) callback();
+  }
+
+  function dismissModal() {
+    if (!modal.open || !modal.dismissible) return;
+    closeModal({ dismiss: true });
+  }
+
+  function trapModalFocus(event) {
+    if (!modal.open || event.key !== 'Tab') return;
+    const candidates = focusableInModal();
+    if (candidates.length === 0) {
+      event.preventDefault();
+      els.modal.focus({ preventScroll: true });
+      return;
+    }
+    const first = candidates[0];
+    const last = candidates[candidates.length - 1];
+    const active = document.activeElement;
+    if (event.shiftKey) {
+      if (active === first || !els.modalContent.contains(active)) {
+        event.preventDefault();
+        last.focus({ preventScroll: true });
+      }
+    } else if (active === last || !els.modalContent.contains(active)) {
+      event.preventDefault();
+      first.focus({ preventScroll: true });
+    }
+  }
+
+  /* ============================================================
+   * 雪夜秘密：隐藏成就、信件与彩蛋
+   * ========================================================== */
+
+  function freshGameMeta() {
+    return { actions: new Set(), seals: 0, gameEnded: false, newAchievements: [] };
+  }
+
+  function loadSecretProgress() {
+    try {
+      const raw = localStorage.getItem(SECRETS_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      const unlocked = parsed && parsed.unlocked && typeof parsed.unlocked === 'object' ? parsed.unlocked : null;
+      if (!unlocked) return;
+      const valid = {};
+      for (const item of ACHIEVEMENTS) {
+        if (unlocked[item.id]) valid[item.id] = true;
+      }
+      secretProgress.unlocked = valid;
+    } catch (error) {
+      // file:// 或隐私模式下无法写入本地存储时，秘密只活在本次会话里。
+    }
+  }
+
+  function saveSecretProgress() {
+    try {
+      localStorage.setItem(SECRETS_KEY, JSON.stringify({ unlocked: secretProgress.unlocked }));
+    } catch (error) {
+      // 静默降级为本次会话内成就。
+    }
+  }
+
+  function secretUnlocked(id) {
+    return Boolean(secretProgress.unlocked[id]);
+  }
+
+  function unlockAchievement(id, options) {
+    const def = ACHIEVEMENT_MAP.get(id);
+    if (!def || secretUnlocked(id)) return false;
+    secretProgress.unlocked[id] = true;
+    saveSecretProgress();
+    if (gameMeta && Array.isArray(gameMeta.newAchievements)) gameMeta.newAchievements.push(id);
+    if (!options || options.silent !== true) showSecretToast(def);
+    return true;
+  }
+
+  function showSecretToast(def) {
+    if (!els.secretToastStack) return;
+    const toast = document.createElement('div');
+    toast.className = 'secret-toast';
+    toast.innerHTML = `
+      <span class="secret-toast__icon">${icon(def.icon)}</span>
+      <span class="secret-toast__copy">
+        <small>雪夜秘密 · 已收进秘密匣</small>
+        <strong></strong>
+      </span>`;
+    toast.querySelector('strong').textContent = def.title;
+    els.secretToastStack.appendChild(toast);
+    while (els.secretToastStack.children.length > 2) {
+      els.secretToastStack.removeChild(els.secretToastStack.firstElementChild);
+    }
+    setTimeout(() => {
+      toast.classList.add('is-leaving');
+      setTimeout(() => { if (toast.parentNode) toast.remove(); }, 280);
+    }, 3600);
+  }
+
+  function evaluateSettlementSecrets() {
+    if (!state || !state.settlement || !gameMeta || gameMeta.gameEnded) return;
+    gameMeta.gameEnded = true;
+    unlockAchievement('first-snow', { silent: true });
+    const winnerId = state.settlement.winnerId;
+    if (playerIsAi(winnerId)) return;
+    const winnerRow = state.settlement.rankings.find((row) => row.playerId === winnerId);
+    if (winnerRow && winnerRow.intactCount > 0) {
+      unlockAchievement('intact-win', { silent: true });
+    }
+    if (aiSeats.size > 0) {
+      unlockAchievement('tame-spirit', { silent: true });
+    }
+  }
+
+  function settlementSecretLine() {
+    const ids = Array.from(new Set(gameMeta ? gameMeta.newAchievements : []));
+    const names = ids.map((id) => ACHIEVEMENT_MAP.get(id)).filter(Boolean).map((item) => item.title);
+    if (names.length === 0) return '';
+    return `
+      <p class="settle__secrets">
+        ${icon('sparkle')}
+        <span>雪夜秘密匣里多了 ${names.length} 件小事：${esc(names.join('、'))}</span>
+      </p>`;
+  }
+
+  function letterHTML() {
+    return `
+      <div class="letter">
+        <button class="modal-close letter__close" type="button" data-modal-close aria-label="把信折好">${icon('close')}</button>
+        <div class="letter__top">
+          <span class="letter__stamp" aria-hidden="true">${icon('snow')}</span>
+          <p class="letter__kicker">One last thing, hidden in the snow</p>
+        </div>
+        <h2 class="letter__title" id="modalTitle">${esc(Secrets.LETTER_TITLE)}</h2>
+        <div class="letter__body">${Secrets.LETTER_HTML}</div>
+        <div class="letter__actions">
+          <button class="btn letter__btn" type="button" data-modal-action="cabinet">${icon('lock')}打开秘密匣</button>
+          <button class="btn letter__btn letter__btn--primary" type="button" data-modal-close>${icon('check')}把信折好</button>
+        </div>
+      </div>`;
+  }
+
+  function openLetter(options) {
+    const opts = options || {};
+    const from = opts.from === 'cabinet' ? 'cabinet' : 'welcome';
+    const cabinetReturnTo = opts.cabinetReturnTo === 'welcome' ? 'welcome' : 'game';
+    unlockAchievement('letter', { silent: true });
+    showModal({
+      html: letterHTML(),
+      variant: 'letter',
+      kind: 'letter',
+      dismissible: true,
+      onDismiss: from === 'welcome'
+        ? () => openWelcome()
+        : () => openSecretCabinet({ returnTo: cabinetReturnTo, source: 'letter' }),
+      focusSelector: '.letter .modal-close',
+      actions: {
+        cabinet: () => openSecretCabinet({
+          returnTo: from === 'welcome' ? 'welcome' : cabinetReturnTo,
+          source: 'letter'
+        })
+      }
+    });
+  }
+
+  function secretCabinetHTML() {
+    const count = ACHIEVEMENTS.filter((item) => secretUnlocked(item.id)).length;
+    const allFound = count === ACHIEVEMENTS.length;
+    const cards = ACHIEVEMENTS.map((item) => {
+      const found = secretUnlocked(item.id);
+      return `
+        <article class="secret-card ${found ? 'is-unlocked' : 'is-locked'}">
+          <span class="secret-card__icon">${icon(found ? item.icon : 'lock')}</span>
+          <div class="secret-card__copy">
+            <p class="secret-card__kicker">${found ? 'Found' : 'Still hidden'}</p>
+            <h3>${found ? esc(item.title) : '？？？'}</h3>
+            <p>${esc(found ? item.description : item.hint)}</p>
+          </div>
+          ${found ? `<span class="secret-card__mark" aria-hidden="true">${icon('check')}</span>` : ''}
+        </article>`;
+    }).join('');
+    return `
+      <div class="secrets">
+        <button class="modal-close secrets__close" type="button" data-modal-close aria-label="合上秘密匣">${icon('close')}</button>
+        <div class="secrets__head">
+          <p class="modal__eyebrow">The Secret Drawer</p>
+          <h2 class="modal__title" id="modalTitle">雪夜秘密匣</h2>
+          <p class="modal__lead">有些小事不该大声说出来，只好藏在这里。<br>已经找到 <strong>${count}</strong> / ${ACHIEVEMENTS.length} 个雪夜秘密。</p>
+        </div>
+        <div class="secret-list">${cards}</div>
+        <div class="secrets__letter">
+          <div class="secrets__letter-copy">
+            ${icon('book')}
+            <div>
+              <strong>雪球里还藏着一封信</strong>
+              <span>写给拆到这里的你。</span>
+            </div>
+          </div>
+          <button class="btn btn--ghost" type="button" data-modal-action="letter">
+            ${secretUnlocked('letter') ? '再读一遍' : '拆开那封信'}
+          </button>
+        </div>
+        <p class="secrets__foot">${allFound ? '所有的秘密都醒了。圣诞快乐。' : '雪会停，礼物会融，但祝福不会。'}</p>
+      </div>`;
+  }
+
+  function openSecretCabinet(options) {
+    const opts = options || {};
+    const returnTo = opts.returnTo === 'welcome' ? 'welcome' : 'game';
+    unlockAchievement('secret-box', { silent: true });
+    if (opts.source === 'candle') unlockAchievement('wish', { silent: true });
+    showModal({
+      html: secretCabinetHTML(),
+      variant: 'secrets',
+      kind: 'secrets',
+      dismissible: true,
+      onDismiss: returnTo === 'welcome' ? () => openWelcome() : null,
+      focusSelector: '.secrets .modal-close',
+      actions: {
+        letter: () => openLetter({ from: 'cabinet', cabinetReturnTo: returnTo })
+      }
+    });
+  }
+
+  /* ============================================================
+   * 欢迎页、设置页、规则书
+   * ========================================================== */
+
+  function welcomeHTML() {
+    return `
+      <div class="welcome">
+        <div class="welcome__copy">
+          <p class="welcome__eyebrow">A Cozy Christmas Exchange</p>
+          <h1 class="welcome__title" id="modalTitle" tabindex="-1">
+            <span>融雪</span>
+            <span>交换<button class="title-mark" type="button" data-ui="open-letter" aria-label="打开藏在星星里的信" title="星星里好像藏着一封信">✦</button></span>
+          </h1>
+          <p class="welcome__tagline">有些礼物，握得越久，越舍不得拆。<br>可雪，一直在下。</p>
+          <p class="welcome__lead">一支蜡烛，几件雪礼，几位朋友。<br>在雪停之前，把温暖留住。</p>
+          <div class="welcome__modes">
+            <span>${icon('users')}同屏轮流</span>
+            <span>${icon('snow')}挑战雪灵</span>
+          </div>
+          <div class="welcome__actions">
+            <button class="btn btn--primary btn--large" type="button" data-modal-action="start" data-autofocus>
+              <span>开始交换</span>${icon('arrow-right')}
+            </button>
+            <button class="btn btn--ghost btn--large" type="button" data-modal-action="rules">
+              ${icon('book')}<span>先读规则</span>
+            </button>
+          </div>
+          <dl class="welcome__facts">
+            <div><dt>2–4</dt><dd>位玩家</dd></div>
+            <div><dt>8</dt><dd>个回合</dd></div>
+            <div><dt>6–10</dt><dd>件雪礼</dd></div>
+          </dl>
+        </div>
+        <div class="welcome__art">
+          <button class="globe-secret" type="button" data-ui="open-letter" aria-label="打开藏在雪球里的信" title="雪球里好像藏着一封信">
+            ${Art.globeSVG()}
+          </button>
+          <p class="welcome__note">“礼物会融化，心意不会。”</p>
+        </div>
+      </div>`;
+  }
+
+  function openWelcome() {
+    if (!gameStarted || !state) els.app.hidden = true;
+    showModal({
+      html: welcomeHTML(),
+      variant: 'welcome',
+      kind: 'welcome',
+      dismissible: false,
+      focusSelector: '#modalTitle',
+      actions: {
+        start: () => openSetup({
+          count: lastConfig.playerCount,
+          names: lastConfig.names,
+          mode: lastConfig.mode,
+          returnTo: 'welcome'
+        }),
+        rules: () => openRules('welcome')
+      }
+    });
+  }
+
+  function setupPlayerLabel(index, mode) {
+    if (mode === 'ai') return index === 0 ? '你' : `雪灵 ${index}`;
+    return `玩家 ${index + 1}`;
+  }
+
+  function setupModeNote(mode) {
+    if (mode === 'ai') {
+      return '雪灵不会看未公开的基础价值，会偶尔失手，也更愿意互相切磋——不会专门围猎你。';
+    }
+    return '所有人共用一块屏幕，依次操作；完整礼物的价值对所有人保密。';
+  }
+
+  function setupPlayerRow(index, name, count, mode) {
+    const label = setupPlayerLabel(index, mode);
+    return `
+      <div class="setup-player${index >= count ? ' is-off' : ''}" data-setup-row="${index}">
+        ${token(index, 'token--sm')}
+        <label class="setup-player__field">
+          <span data-setup-label="${index}">${esc(label)}</span>
+          <input
+            type="text"
+            name="player${index}"
+            data-setup-name="${index}"
+            maxlength="10"
+            autocomplete="off"
+            spellcheck="false"
+            value="${attr(name)}"
+            placeholder="${attr(E.DEFAULT_NAMES[index])}"
+            aria-label="${attr(label)}的名字"
+            ${index >= count ? 'disabled' : ''}
+          >
+        </label>
+      </div>`;
+  }
+
+  function setupHTML() {
+    const count = setupDraft.count;
+    const mode = setupDraft.mode;
+    const rows = [0, 1, 2, 3]
+      .map((i) => setupPlayerRow(i, setupDraft.names[i] || E.DEFAULT_NAMES[i], count, mode))
+      .join('');
+    const backLabel = setupDraft.returnTo === 'welcome'
+      ? '回到门口'
+      : setupDraft.returnTo === 'settlement'
+        ? '回到结算'
+        : '回到牌桌';
+    const giftCount = count * 2 + 2;
+    return `
+      <div class="setup">
+        <button class="modal-close" type="button" data-modal-close aria-label="关闭设置">${icon('close')}</button>
+        <div class="setup__head">
+          <p class="modal__eyebrow">SET THE TABLE</p>
+          <h2 class="modal__title" id="modalTitle">准备你的雪夜</h2>
+          <p class="modal__lead">给每位玩家取个名字。同屏轮流，或让雪灵入座；雪礼、包装与先手都由开局随机决定。</p>
+        </div>
+        <form id="setupForm" novalidate>
+          <div class="setup__block">
+            <p class="setup__label"><span>几位玩家</span><small>默认 4 人</small></p>
+            <div class="setup-count" role="group" aria-label="选择玩家数量">
+              ${[2, 3, 4].map((n) => `
+                <button
+                  class="setup-count__btn${n === count ? ' is-active' : ''}"
+                  type="button"
+                  data-modal-action="setCount"
+                  data-count="${n}"
+                  aria-pressed="${n === count}"
+                ><strong>${n}</strong><span>人</span></button>`).join('')}
+            </div>
+          </div>
+          <div class="setup__block">
+            <p class="setup__label"><span>和谁一起玩</span><small>雪灵默认温柔</small></p>
+            <div class="setup-mode" role="group" aria-label="选择游戏模式">
+              <button
+                class="setup-mode__btn${mode === 'ai' ? ' is-active' : ''}"
+                type="button"
+                data-modal-action="setMode"
+                data-setup-mode="ai"
+                aria-pressed="${mode === 'ai'}"
+              >${icon('snow')}<span><strong>挑战雪灵</strong><small id="setupAiHint">你 + ${count - 1} 位雪灵</small></span></button>
+              <button
+                class="setup-mode__btn${mode === 'local' ? ' is-active' : ''}"
+                type="button"
+                data-modal-action="setMode"
+                data-setup-mode="local"
+                aria-pressed="${mode === 'local'}"
+              >${icon('users')}<span><strong>同屏轮流</strong><small>所有人共用一块屏幕</small></span></button>
+            </div>
+            <p class="setup-mode-note" id="setupModeNote">${icon('info')}<span>${esc(setupModeNote(mode))}</span></p>
+          </div>
+          <div class="setup__block">
+            <p class="setup__label"><span>围坐到炉边</span><small>名字最多 10 个字</small></p>
+            <div class="setup-grid" id="setupPlayers">${rows}</div>
+            <p class="setup-error" id="setupError" role="alert" hidden></p>
+          </div>
+          <div class="setup-summary" aria-live="polite">
+            <div class="summary-cell"><span>雪礼</span><strong id="sumGifts">${giftCount} 件</strong></div>
+            <div class="summary-cell"><span>回合</span><strong>8 回合</strong></div>
+            <div class="summary-cell"><span>交换券</span><strong>每人 1 张</strong></div>
+            <div class="summary-cell"><span>封存上限</span><strong>每人 2 件</strong></div>
+          </div>
+          <p class="setup-note">
+            ${icon('info')}
+            <span>首回合的起始玩家随机抽取，之后每回合顺时针轮转一位。蜡烛共 8 段，燃尽即结算。</span>
+          </p>
+          <div class="setup__submit">
+            <button class="btn btn--primary btn--large btn--block" type="submit">
+              ${icon('flame')}<span>点燃蜡烛 · 开始交换</span>
+            </button>
+          </div>
+          <div class="setup__back">
+            <button class="btn btn--text" type="button" data-modal-close>
+              ${icon('arrow-left')}<span>${backLabel}</span>
+            </button>
+          </div>
+        </form>
+      </div>`;
+  }
+
+  function openSetup(options) {
+    const opts = options || {};
+    const count = Math.max(2, Math.min(4, opts.count || lastConfig.playerCount || 4));
+    const selectedMode = (opts.mode || lastConfig.mode) === 'local' ? 'local' : 'ai';
+    const names = [0, 1, 2, 3].map((i) => {
+      const supplied = opts.names && opts.names[i] ? opts.names[i] : E.DEFAULT_NAMES[i];
+      return String(supplied).slice(0, 10);
+    });
+    setupDraft = { count, names, mode: selectedMode, returnTo: opts.returnTo || 'welcome' };
+
+    let onDismiss = null;
+    if (setupDraft.returnTo === 'welcome') {
+      onDismiss = () => openWelcome();
+    } else if (setupDraft.returnTo === 'settlement') {
+      onDismiss = () => openSettlement();
+    } else if (!state) {
+      onDismiss = () => openWelcome();
+    }
+
+    showModal({
+      html: setupHTML(),
+      variant: 'setup',
+      kind: 'setup',
+      dismissible: true,
+      onDismiss,
+      focusSelector: '[data-setup-name="0"]',
+      actions: {
+        setCount: (event, button) => {
+          readSetupNamesFromDom();
+          setupDraft.count = Number(button.dataset.count);
+          applySetupCountUI();
+        },
+        setMode: (event, button) => {
+          readSetupNamesFromDom();
+          setupDraft.mode = button.dataset.setupMode === 'local' ? 'local' : 'ai';
+          applySetupModeUI();
+        }
+      }
+    });
+  }
+
+  function readSetupNamesFromDom() {
+    $$('[data-setup-name]', els.modalContent).forEach((input) => {
+      const index = Number(input.dataset.setupName);
+      setupDraft.names[index] = input.value;
+    });
+  }
+
+  function applySetupCountUI() {
+    const count = setupDraft.count;
+    $$('[data-count]', els.modalContent).forEach((button) => {
+      const isActive = Number(button.dataset.count) === count;
+      button.classList.toggle('is-active', isActive);
+      button.setAttribute('aria-pressed', String(isActive));
+    });
+    $$('[data-setup-row]', els.modalContent).forEach((row) => {
+      const index = Number(row.dataset.setupRow);
+      const isOff = index >= count;
+      row.classList.toggle('is-off', isOff);
+      const input = row.querySelector('input');
+      if (input) input.disabled = isOff;
+    });
+    const giftSummary = $('#sumGifts', els.modalContent);
+    if (giftSummary) giftSummary.textContent = `${count * 2 + 2} 件`;
+    const aiHint = $('#setupAiHint', els.modalContent);
+    if (aiHint) aiHint.textContent = `你 + ${Math.max(0, count - 1)} 位雪灵`;
+    const error = $('#setupError', els.modalContent);
+    if (error) {
+      error.hidden = true;
+      error.textContent = '';
+    }
+  }
+
+  function applySetupModeUI() {
+    const mode = setupDraft.mode;
+    $$('[data-setup-mode]', els.modalContent).forEach((button) => {
+      const active = button.dataset.setupMode === mode;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-pressed', String(active));
+    });
+    $$('[data-setup-label]', els.modalContent).forEach((label) => {
+      const index = Number(label.dataset.setupLabel);
+      const text = setupPlayerLabel(index, mode);
+      label.textContent = text;
+      const input = label.closest('.setup-player__field');
+      const fieldInput = input ? input.querySelector('input') : null;
+      if (fieldInput) fieldInput.setAttribute('aria-label', `${text}的名字`);
+    });
+    const note = $('#setupModeNote span', els.modalContent);
+    if (note) note.textContent = setupModeNote(mode);
+    const error = $('#setupError', els.modalContent);
+    if (error) {
+      error.hidden = true;
+      error.textContent = '';
+    }
+  }
+
+  function ruleSection(id, number, title, body) {
+    return `
+      <section class="rule-section" id="${id}">
+        <h3><span class="rule-no">${number}</span>${title}</h3>
+        ${body}
+      </section>`;
+  }
+
+  function rulesHTML() {
+    const setupTable = `
+      <div class="rule-table-wrap">
+        <table class="rule-table">
+          <thead><tr><th>项目</th><th>默认值</th></tr></thead>
+          <tbody>
+            <tr><td>玩家数</td><td>4 人（本作可选 2–4 人）</td></tr>
+            <tr><td>礼物数</td><td>玩家数 × 2 + 2；4 人局为 10 件</td></tr>
+            <tr><td>蜡烛</td><td>8 回合</td></tr>
+            <tr><td>初始交换券</td><td>每人 1 张</td></tr>
+            <tr><td>每人最多封存</td><td>2 件</td></tr>
+            <tr><td>包装概率</td><td>薄纸 60%（基础价值 1–8）；保温 40%（基础价值 1–6）</td></tr>
+            <tr><td>融化节奏</td><td>薄纸每回合 −1；保温每满 2 个暴露回合 −1</td></tr>
+            <tr><td>破损额外融化</td><td>每回合额外 −1</td></tr>
+            <tr><td>完整未封存结算加成</td><td>每件 +1 神秘加成</td></tr>
+          </tbody>
+        </table>
+      </div>`;
+
+    return `
+      <div class="rules">
+        <div class="rules__head">
+          <button class="modal-close" type="button" data-modal-close aria-label="关闭规则书">${icon('close')}</button>
+          <p class="modal__eyebrow">THE RULEBOOK</p>
+          <h2 class="modal__title" id="modalTitle">融雪交换 · 规则书</h2>
+          <p class="modal__lead">一支蜡烛，八段光阴。拆开、交换、封存，或者只是抱紧一份还没拆的礼物。</p>
+        </div>
+        <div class="rules__body" id="rulesBody">
+          <nav class="rules__toc" aria-label="规则目录">
+            <button type="button" class="rule-jump" data-modal-action="jump" data-rule-jump="rule-basics">游戏是什么</button>
+            <button type="button" class="rule-jump" data-modal-action="jump" data-rule-jump="rule-setup">初始设置</button>
+            <button type="button" class="rule-jump" data-modal-action="jump" data-rule-jump="rule-record">礼物记录</button>
+            <button type="button" class="rule-jump" data-modal-action="jump" data-rule-jump="rule-turn">回合流程</button>
+            <button type="button" class="rule-jump" data-modal-action="jump" data-rule-jump="rule-actions">四种行动</button>
+            <button type="button" class="rule-jump" data-modal-action="jump" data-rule-jump="rule-melt">融化</button>
+            <button type="button" class="rule-jump" data-modal-action="jump" data-rule-jump="rule-safety">空手保底</button>
+            <button type="button" class="rule-jump" data-modal-action="jump" data-rule-jump="rule-scoring">结算与平局</button>
+            <button type="button" class="rule-jump" data-modal-action="jump" data-rule-jump="rule-ui">界面三个数</button>
+          </nav>
+
+          ${ruleSection('rule-basics', '01', '游戏是什么', `
+            <p>礼物不是静态奖品，而是会融化的“雪礼”。每个行动轮次，你只能在四件事里选一件：<strong>拆新、拆开看、交换、封存</strong>。</p>
+            <ul>
+              <li><strong>完整礼物</strong>不融化；结算时若仍完整且未封存，额外 <strong>+1 神秘加成</strong>。但完整礼物可被盲偷。</li>
+              <li><strong>拆开礼物</strong>会公开价值，并开始融化。</li>
+              <li>被偷两次会变<strong>破损</strong>：价值公开并加速融化（每回合额外 −1）。</li>
+              <li><strong>封存</strong>才能锁定价值；封存后不能再交换、不可被偷、不可撤销，也不给神秘加成。</li>
+              <li>偷礼物要支付 <strong>1 张交换券</strong>；被偷的人获得 <strong>1 张交换券</strong>。</li>
+            </ul>
+            <p>蜡烛烧完立即结算，总分最高者获胜。本局不启用“每名玩家每回合最多被偷 1 次”的可选规则。</p>
+            <div class="rule-callout rule-callout--frost"><strong>雪灵：</strong>在“挑战雪灵”模式中，其余座位由雪灵自动操作。雪灵只使用公开信息，不会读取完整礼物的真实基础价值；默认性格“温柔”，会偶尔失手，也更愿意彼此切磋，不会专门围猎你。</div>
+          `)}
+
+          ${ruleSection('rule-setup', '02', '初始设置', `
+            ${setupTable}
+            <p>每件礼物的包装类型与基础价值在开局时随机生成。<strong>基础价值隐藏</strong>，只有拆开、破损或封存时公开。包装类型（薄纸／保温）从开局起可见。</p>
+            <p>首回合的起始玩家随机决定，之后每回合顺时针轮转一位。每一回合包含所有玩家各一次行动。</p>
+          `)}
+
+          ${ruleSection('rule-record', '03', '每件礼物记录什么', `
+            <p>每件礼物记录四项：<strong>包装类型、状态、被偷次数、暴露回合数</strong>。</p>
+            <ul>
+              <li>状态为：完整／拆开／破损／封存。</li>
+              <li>被偷次数记在礼物上，<strong>不因换手清零</strong>。</li>
+              <li>暴露回合数也记在礼物上，<strong>不因换手清零</strong>。</li>
+              <li>完整礼物暴露回合数为 0；封存后不再增加暴露回合。</li>
+              <li>封存礼物不可被偷、不可再交换、不可撤销。</li>
+            </ul>
+            <div class="rule-callout rule-callout--frost"><strong>记住：</strong>礼物会换主人，但“被偷过几次”和“暴露了多久”都跟着礼物走。</div>
+          `)}
+
+          ${ruleSection('rule-turn', '04', '回合流程', `
+            <p>每一回合，从起始玩家开始，所有玩家按顺时针依次行动一次。轮到你时，你只能做一个行动；所有玩家都行动完毕后，统一进入回合末。</p>
+            <div class="rule-flow">
+              <div class="rule-step"><b>STEP 1</b><span>轮到你时，先检查空手保底</span></div>
+              <div class="rule-step"><b>STEP 2</b><span>声明一个行动，检查合法性，立即生效</span></div>
+              <div class="rule-step"><b>STEP 3</b><span>全员行动后，回合末融化一次</span></div>
+              <div class="rule-step"><b>STEP 4</b><span>蜡烛下降一截</span></div>
+              <div class="rule-step"><b>STEP 5</b><span>降到 0 立即结算，不再额外融化</span></div>
+            </div>
+            <p>最后一回合只执行一次回合末融化，然后蜡烛降到 0 并结算。</p>
+            <p>空手保底触发时，跳过行动但仍完成这一位玩家的行动轮次；所有玩家行动结束后，照常融化与降低蜡烛。</p>
+          `)}
+
+          ${ruleSection('rule-actions', '05', '四种行动', `
+            <div class="rule-actions">
+              <div class="rule-action">
+                <p class="rule-action__title">${icon('gift')}拆新</p>
+                <p>从雪堆拿一件完整礼物，不揭示价值。它成为你的未封存礼物，状态仍为完整；礼物堆为空时不能拆新。</p>
+              </div>
+              <div class="rule-action">
+                <p class="rule-action__title">${icon('eye')}拆开看</p>
+                <p>选自己一件完整礼物，揭示基础价值，状态变为拆开。该礼物当回合暴露回合为 0，当回合末不融化；不需要交换券。</p>
+              </div>
+              <div class="rule-action">
+                <p class="rule-action__title">${icon('swap')}交换</p>
+                <p>支付 1 张交换券，拿走其他玩家一件未封存礼物，被偷者获得 1 张交换券。不能偷自己，不能偷封存礼物。</p>
+              </div>
+              <div class="rule-action">
+                <p class="rule-action__title">${icon('seal')}封存</p>
+                <p>选自己一件未封存礼物，且自己封存数少于 2 件。揭示并锁定当前价值，移出可偷区，不可撤销。</p>
+              </div>
+            </div>
+            <h4>被偷礼物怎么变</h4>
+            <ul>
+              <li>被偷次数 +1；状态和暴露回合数保持，不因换手清零。</li>
+              <li>被偷次数达到 2 次时，无论当前是完整还是拆开，立即变破损并公开价值。</li>
+              <li>被偷次数为 1 次时状态不变：完整仍完整，拆开仍拆开。</li>
+              <li>破损礼物再被偷：次数继续 +1，状态仍为破损，价值保持公开；破损额外融化始终每回合 −1，不叠加。</li>
+            </ul>
+            <div class="rule-callout"><strong>完整封存：</strong>揭示基础价值并锁定，不保留神秘加成；完整封存不算暴露，不进入融化计时，当回合末不融化。</div>
+          `)}
+
+          ${ruleSection('rule-melt', '06', '融化规则', `
+            <p>完整礼物不融化；封存礼物不融化。只有未封存的拆开／破损礼物会融化。</p>
+            <ol>
+              <li>未封存的拆开／破损礼物暴露回合 +1。
+                <br>例外：拆开看当回合的礼物保持 0；完整礼物转破损当回合的礼物保持 0。</li>
+              <li>按新的暴露回合数计算包装融化：薄纸每暴露回合 −1；保温每满 2 个暴露回合 −1（2、4、6……）。</li>
+              <li>破损礼物再额外 −1。</li>
+              <li>最低降到 0，不出现负分。</li>
+            </ol>
+            <h4>特殊情形</h4>
+            <ul>
+              <li><strong>拆开看当回合：</strong>暴露回合 = 0，当回合末不融化；下一回合末才开始计暴露。</li>
+              <li><strong>完整转破损当回合：</strong>暴露保持 0，包装不融化，仅结算破损额外 −1；从下一回合末起，按包装类型和暴露回合正常融化，再加破损额外 −1。</li>
+              <li><strong>拆开转破损当回合：</strong>不享受“保持 0”例外，沿用原暴露回合数，回合末正常 +1，按新暴露回合算包装融化，再加破损额外 −1。</li>
+            </ul>
+            <div class="rule-callout rule-callout--frost"><strong>换手不清零：</strong>被偷后，暴露回合数照旧保留；轮到回合末该融化时仍正常融化。</div>
+          `)}
+
+          ${ruleSection('rule-safety', '07', '空手保底', `
+            <p>轮到你时，若同时满足以下三项：</p>
+            <ul>
+              <li>礼物堆为空；</li>
+              <li>你没有未封存礼物（没有礼物，或只有已封存礼物）；</li>
+              <li>并且满足以下两种情形之一：<strong>你没有交换券</strong>；或 <strong>其他玩家没有未封存礼物（没有可偷目标）</strong>。</li>
+            </ul>
+            <p>则你获得 <strong>1 张交换券</strong>，跳过本次行动。跳过仍算完成这一轮行动；所有玩家行动结束后照常融化与降低蜡烛。</p>
+            <p>本回合获得的券不能立刻使用，因为行动已经跳过；下回合可用。若下回合再次满足条件，可再次触发。保底只防卡死，不防针对。</p>
+            <div class="rule-callout rule-callout--frost"><strong>边界保护：</strong>若轮到你时四种行动全部不可用（只会出现在封存已满 2 件、剩余未封存礼物都已拆开或破损、礼物堆为空且无券或无目标时），本局会自动跳过本次行动且不发券，其余流程不变。</div>
+          `)}
+
+          ${ruleSection('rule-scoring', '08', '结算与平局', `
+            <p>蜡烛到 0 后立即结算：</p>
+            <div class="rule-callout"><strong>总分</strong> ＝ 封存礼物价值 ＋ 手中未封存礼物当前价值 ＋ 完整且未封存礼物的神秘加成（每件 +1）。<br>交换券不计分。</div>
+            <p>总分最高者胜。平局依次比较：</p>
+            <ol>
+              <li>结算时“完整且未封存”的礼物数量；</li>
+              <li>封存件数；</li>
+              <li>仍平则随机决定胜者。</li>
+            </ol>
+            <p>完整封存揭示并锁定基础价值，但不保留 +1；完整未封存到结算时，揭示基础价值并计入总分，再额外 +1。</p>
+          `)}
+
+          ${ruleSection('rule-ui', '09', '界面上三个关键数', `
+            <p>界面把需要心算的东西缩成三个数：</p>
+            <ul>
+              <li><strong>剩余回合</strong>：蜡烛的段数。</li>
+              <li><strong>每件未封存礼物的“下回合预计融化”</strong>：完整显示“不融化”；拆开／破损按当前暴露、包装节奏和破损额外项预估损失；封存显示“已锁定，不融化”。</li>
+              <li><strong>暴露回合数</strong>：拆开看当回合显示 0；封存后显示冻结。</li>
+            </ul>
+            <p>保温在未到节点的回合会显示 0；价值已经融尽时也显示 0。每张礼物卡还会显示包装、被偷次数和当前价值。</p>
+            <div class="rule-callout"><strong>“下回合”怎么读：</strong>指按照当前暴露、包装与破损状态，经过下一个回合末的融化步骤预计损失的点数；它已经计入薄纸／保温节奏与破损额外 −1。本回合刚拆开或刚破损的礼物，其当回合免融例外仍以事件记录为准，卡面显示的是下一回合的预期。</div>
+          `)}
+
+          <div class="rules__foot">
+            <p>五步结算顺序 · 四种行动 · 空手保底 · 三个界面数<br>《融雪交换》是一条会融化的圣诞规则。</p>
+            <button class="btn btn--primary rules-close" type="button" data-modal-close>记住了</button>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  function openRules(returnTo) {
+    const fromWelcome = returnTo === 'welcome';
+    showModal({
+      html: rulesHTML(),
+      variant: 'rules',
+      kind: 'rules',
+      dismissible: true,
+      onDismiss: fromWelcome ? () => openWelcome() : null,
+      focusSelector: '.rules__head .modal-close',
+      actions: {
+        jump: (event, button) => {
+          const target = $(`#${button.dataset.ruleJump}`, els.modalContent);
+          const body = $('#rulesBody', els.modalContent);
+          if (target && body) {
+            const targetTop = target.getBoundingClientRect().top;
+            const bodyTop = body.getBoundingClientRect().top;
+            const top = body.scrollTop + (targetTop - bodyTop) - 8;
+            body.scrollTo({
+              top,
+              behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+            });
+          }
+        }
+      }
+    });
+  }
+
+  function openRestartConfirm() {
+    if (!state || busy || aiThinking) return;
+    showModal({
+      html: `
+        <div class="confirm">
+          <button class="modal-close" type="button" data-modal-close aria-label="关闭">${icon('close')}</button>
+          <div class="confirm__icon">${icon('restart')}</div>
+          <p class="modal__eyebrow">A FRESH EVENING</p>
+          <h2 class="modal__title" id="modalTitle">重新开局？</h2>
+          <p class="modal__lead">当前回合、雪礼和交换券都会清空；新一局的雪礼、包装和先手会重新随机。</p>
+          <div class="modal-actions">
+            <button class="btn btn--ghost" type="button" data-modal-close>保留当前对局</button>
+            <button class="btn btn--primary" type="button" data-modal-action="confirm">重新设置</button>
+          </div>
+        </div>`,
+      variant: 'confirm',
+      kind: 'confirm',
+      dismissible: true,
+      focusSelector: '[data-modal-action="confirm"]',
+      actions: {
+        confirm: () => {
+          closeModal({ restoreFocus: false });
+          openSetup({
+            count: lastConfig.playerCount,
+            names: lastConfig.names,
+            mode: lastConfig.mode,
+            returnTo: 'game'
+          });
+        }
+      }
+    });
+  }
+
+  /* ============================================================
+   * 开始一局
+   * ========================================================== */
+
+  function startGameFromSetup() {
+    if (!modal.open || modal.kind !== 'setup') return;
+    readSetupNamesFromDom();
+
+    const count = setupDraft.count;
+    const names = [];
+    for (let i = 0; i < count; i += 1) {
+      const input = $(`[data-setup-name="${i}"]`, els.modalContent);
+      const raw = input ? input.value.trim() : '';
+      names.push(Array.from(raw || E.DEFAULT_NAMES[i]).slice(0, 10).join(''));
+    }
+
+    const normalized = names.map((name) => name.toLocaleLowerCase());
+    const duplicateIndex = normalized.findIndex((name, index) => normalized.indexOf(name) !== index);
+    if (duplicateIndex !== -1) {
+      const error = $('#setupError', els.modalContent);
+      if (error) {
+        error.hidden = false;
+        error.textContent = '每位玩家都需要一个不同的名字。给其中一位换一个称呼吧。';
+      }
+      const input = $(`[data-setup-name="${duplicateIndex}"]`, els.modalContent);
+      if (input) {
+        input.focus({ preventScroll: true });
+        input.select();
+      }
+      return;
+    }
+
+    const error = $('#setupError', els.modalContent);
+    if (error) error.hidden = true;
+
+    const mode = setupDraft.mode === 'local' ? 'local' : 'ai';
+    lastConfig = { playerCount: count, names: names.slice(), mode };
+    startNewGame(count, names, mode);
+  }
+
+  function clearAiTimer() {
+    if (aiTimer) {
+      clearTimeout(aiTimer);
+      aiTimer = null;
+    }
+  }
+
+  function clearTransitionTimers() {
+    if (advanceTimer) {
+      clearTimeout(advanceTimer);
+      advanceTimer = null;
+    }
+    clearAiTimer();
+    aiThinking = false;
+  }
+
+  function startNewGame(playerCount, names, mode) {
+    clearTransitionTimers();
+    gameMeta = freshGameMeta();
+    aiSeats = mode === 'ai'
+      ? new Set(Array.from({ length: playerCount }, (_, index) => index).filter((index) => index !== 0))
+      : new Set();
+    busy = false;
+    armedAction = null;
+    pendingAction = null;
+    lastLogCount = -1;
+
+    state = E.createGame({ playerCount, names, rng: Math.random });
+    E.beginTurn(state);
+    gameStarted = true;
+    closeAllConfetti();
+
+    els.app.hidden = false;
+    els.app.inert = false;
+    renderAll({ forceLogScroll: true });
+    closeModal({ restoreFocus: false });
+    window.scrollTo(0, 0);
+
+    const starter = state.players[state.roundStart];
+    const starterSuffix = playerIsAi(starter.id) ? '（雪灵）' : '';
+    setTimeout(() => {
+      if (state) showToast(`第 1 回合 · 由 ${starter.name}${starterSuffix} 先手`, 'snow', 3200);
+    }, 260);
+    handleTurnStart();
+  }
+
+  /* ============================================================
+   * 回合推进与触发弹窗
+   * ========================================================== */
+
+  function scheduleAdvance(delay) {
+    clearTransitionTimers();
+    advanceTimer = setTimeout(() => {
+      advanceTimer = null;
+      runAdvance();
+    }, delay);
+  }
+
+  function firstLegalMove() {
+    const legal = E.legalActions(state, state.active);
+    for (const action of ACTION_ORDER) {
+      if (!legal[action] || !legal[action].ok) continue;
+      if (action === 'draw') return { action, giftId: null };
+      const ids = E.eligibleGiftIds(state, state.active, action);
+      if (ids.length) return { action, giftId: ids[0] };
+    }
+    return null;
+  }
+
+  function aiActionSummary(player, action, gift, beforeOwnerName) {
+    if (!gift) return '';
+    const prefix = `雪灵 ${player.name}`;
+    if (action === 'draw') return `${prefix} 拆新，取走「${gift.name}」`;
+    if (action === 'open') return `${prefix} 拆开「${gift.name}」：${gift.value} 分`;
+    if (action === 'seal') return `${prefix} 封存「${gift.name}」：锁定 ${gift.value} 分`;
+    if (action === 'swap') {
+      return `${prefix} 换走 ${beforeOwnerName || '别人'} 的「${gift.name}」`;
+    }
+    return '';
+  }
+
+  function performAiTurn() {
+    aiTimer = null;
+    aiThinking = false;
+    if (!state || state.gameOver || state.phase !== 'await' || modal.open || !activeIsAi()) {
+      renderAll();
+      return;
+    }
+
+    const player = activePlayer();
+    let move = SnowAI.chooseMove(state, {
+      rng: Math.random,
+      humanId: 0,
+      role: 'ai',
+      preset: 'gentle'
+    });
+    let beforeOwnerName = '';
+    let result = null;
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (!move) move = firstLegalMove();
+      if (!move) break;
+      if (move.action === 'swap') {
+        const target = E.getGift(state, move.giftId);
+        beforeOwnerName = target && state.players[target.owner]
+          ? state.players[target.owner].name
+          : '';
+      }
+      result = E.applyAction(state, move.action, move.giftId);
+      if (result.ok) break;
+      move = null;
+    }
+
+    if (!result || !result.ok) {
+      // 理论上不会发生；如果真的没有行动可做，给雪灵一个跳过保护，避免卡住整局。
+      busy = true;
+      renderAll();
+      scheduleAdvance(420);
+      return;
+    }
+
+    busy = true;
+    armedAction = null;
+    const gift = result.giftId ? E.getGift(state, result.giftId) : null;
+    const summary = aiActionSummary(player, move.action, gift, beforeOwnerName);
+    renderAll({ pulseGiftId: result.giftId });
+    if (summary) showToast(summary, 'snow', 2200);
+    scheduleAdvance(AI_ACTION_DELAY_MS);
+  }
+
+  function beginAiThinking() {
+    if (!state || state.gameOver || state.phase !== 'await' || modal.open || !activeIsAi()) return;
+    clearAiTimer();
+    aiThinking = true;
+    busy = false;
+    renderAll();
+    aiTimer = setTimeout(() => {
+      performAiTurn();
+    }, AI_THINK_MS);
+  }
+
+  function handleTurnStart() {
+    if (!state || modal.open) return;
+    clearAiTimer();
+    aiThinking = false;
+
+    if (state.gameOver) {
+      renderAll();
+      openSettlement();
+      return;
+    }
+
+    if (state.phase === 'await') {
+      if (activeIsAi()) beginAiThinking();
+      else focusDock();
+      return;
+    }
+
+    if (state.phase === 'safety' || state.phase === 'blocked') {
+      if (activeIsAi()) {
+        const player = activePlayer();
+        if (state.phase === 'safety') {
+          showToast(`雪灵 ${player.name} 触发空手保底，获得 1 张交换券并跳过行动`, 'ticket', 2400);
+        } else {
+          showToast(`雪灵 ${player.name} 没有可执行的行动，跳过本次行动`, 'snow', 2200);
+        }
+        busy = true;
+        renderAll();
+        scheduleAdvance(AI_SKIP_MS);
+      } else if (state.phase === 'safety') {
+        unlockAchievement('safety-net');
+        openSafetyModal();
+      } else {
+        openBlockedModal();
+      }
+      return;
+    }
+
+    if (state.phase === 'done') openSettlement();
+  }
+
+  function runAdvance() {
+    if (!state) return;
+    const roundBefore = state.round;
+    const result = E.advanceTurn(state, { rng: Math.random });
+    busy = false;
+    aiThinking = false;
+    renderAll({ forceLogScroll: true });
+
+    if (result.settled) {
+      openSettlement();
+      return;
+    }
+
+    if (result.roundEnded) {
+      showToast(`第 ${roundBefore} 回合结束 · 蜡烛还剩 ${state.roundsLeft} 回合`, 'flame', 2800);
+    }
+
+    handleTurnStart();
+  }
+
+  function focusDock() {
+    if (!state || modal.open || aiThinking) return;
+    if (!state.gameOver && activeIsAi()) return;
+    requestAnimationFrame(() => {
+      const target = $('.action-btn:not([disabled])', els.dock) || $('[data-ui="view-settlement"]', els.dock);
+      if (target) target.focus({ preventScroll: true });
+    });
+  }
+
+  function continueAfterTrigger() {
+    if (busy) return;
+    if (!state || (state.phase !== 'safety' && state.phase !== 'blocked')) return;
+    closeModal({ restoreFocus: false });
+    busy = true;
+    renderAll();
+    scheduleAdvance(260);
+  }
+
+  function safetyHTML() {
+    const player = activePlayer();
+    return `
+      <div class="safety">
+        <div class="safety__icon">${icon('ticket')}</div>
+        <p class="modal__eyebrow">EMPTY-HANDED SAFETY</p>
+        <h2 class="modal__title" id="modalTitle">空手保底触发</h2>
+        <div class="safety__who">${token(player.id)}<b>${esc(player.name)}</b><span>获得 1 张交换券</span></div>
+        <div class="safety__reason">
+          <p>礼物堆已空，你手里没有未封存的礼物，而且没有可用的交换券或可偷目标。系统已经补给你一张交换券。</p>
+          <ul>
+            <li>本次行动跳过；你获得 1 张交换券。</li>
+            <li>下一回合才可使用；如果下回合仍满足条件，可以再次触发。</li>
+            <li>跳过不会中止这一回合，回合末仍照常融化与降低蜡烛。</li>
+          </ul>
+        </div>
+        <p class="safety__reward">${icon('ticket')}交换券 +1</p>
+        <div class="modal-actions">
+          <button class="btn btn--primary btn--large" type="button" data-modal-action="continue" data-autofocus>收下并继续</button>
+        </div>
+      </div>`;
+  }
+
+  function openSafetyModal() {
+    if (!state || state.phase !== 'safety') return;
+    showModal({
+      html: safetyHTML(),
+      variant: 'safety',
+      kind: 'safety',
+      dismissible: false,
+      focusSelector: '[data-modal-action="continue"]',
+      actions: {
+        continue: continueAfterTrigger
+      }
+    });
+  }
+
+  function blockedHTML() {
+    const player = activePlayer();
+    return `
+      <div class="safety">
+        <div class="safety__icon">${icon('snow')}</div>
+        <p class="modal__eyebrow">NO LEGAL MOVE</p>
+        <h2 class="modal__title" id="modalTitle">这一轮，只能跳过</h2>
+        <div class="safety__who">${token(player.id)}<b>${esc(player.name)}</b><span>没有可执行的行动</span></div>
+        <div class="safety__reason">
+          <p>雪堆已空、封存已达上限，手里剩下的礼物都已拆开或破损，而且没有可用的交换券或可偷目标。本作在这里自动跳过，避免流程卡住。</p>
+          <ul>
+            <li>不发交换券，也不执行任何行动。</li>
+            <li>仍算完成这一轮行动；之后照常进入下一位。</li>
+            <li>所有玩家行动结束后，回合末融化与蜡烛下降不变。</li>
+          </ul>
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn--primary btn--large" type="button" data-modal-action="continue" data-autofocus>跳过并继续</button>
+        </div>
+      </div>`;
+  }
+
+  function openBlockedModal() {
+    if (!state || state.phase !== 'blocked') return;
+    showModal({
+      html: blockedHTML(),
+      variant: 'safety',
+      kind: 'blocked',
+      dismissible: false,
+      focusSelector: '[data-modal-action="continue"]',
+      actions: {
+        continue: continueAfterTrigger
+      }
+    });
+  }
+
+  /* ============================================================
+   * 行动：确认与生效
+   * ========================================================== */
+
+  function openActionConfirm(action, giftId) {
+    if (!state || state.phase !== 'await' || busy || aiThinking || activeIsAi()) return;
+    const check = E.validateAction(state, action, giftId);
+    if (!check.ok) {
+      showToast(check.reason || '这个行动现在不能执行', 'alert');
+      return;
+    }
+    pendingAction = { action, giftId: action === 'draw' ? null : giftId };
+    const meta = ACTION_META[action];
+    const gift = action === 'draw' ? null : E.getGift(state, giftId);
+    const player = activePlayer();
+    const notes = [];
+    let title = '';
+    let extraNote = '';
+
+    if (action === 'draw') {
+      title = '拆开一份新的期待？';
+      notes.push('从雪堆随机取一件雪礼，不揭示基础价值。');
+      notes.push('它仍然是完整礼物：不会融化；结算时若仍完整且未封存，额外 +1 神秘加成。');
+      notes.push('但完整礼物也可能被盲偷，而且一旦被偷，次数会记在礼物上。');
+    } else if (action === 'open') {
+      title = '拆开看看这份雪礼？';
+      notes.push('揭示基础价值；这件礼物的价值从此公开。');
+      notes.push('状态变为“拆开”，暴露回合从 0 开始。');
+      notes.push('本回合末不融化；下一回合末才开始按包装融化。拆开看不需要交换券。');
+    } else if (action === 'swap') {
+      const owner = state.players[gift.owner];
+      title = '把这份雪礼换过来？';
+      notes.push(`你支付 1 张交换券；${owner.name} 获得 1 张交换券。被偷次数记在礼物上。`);
+      if (gift.status === 'intact') {
+        if (gift.thefts === 1) {
+          notes.push('这是第 2 次被偷：立即破损，价值公开。');
+          notes.push('完整转破损：本回合暴露保持 0，包装不融化，只结算破损额外 −1；下一回合才按包装正常融化。');
+          extraNote = '破损后价值会立刻公开；换手不会重置被偷次数。';
+        } else {
+          notes.push(`这是第 ${gift.thefts + 1} 次被偷：它仍保持完整，价值继续保密，不会融化。`);
+        }
+      } else if (gift.status === 'opened') {
+        if (gift.thefts >= 1) {
+          notes.push(`这是第 ${gift.thefts + 1} 次被偷：立即破损，价值公开。`);
+          notes.push(`拆开转破损：不享受“保持 0”，沿用暴露 ${gift.exposure} 回合；本回合正常包装融化，并额外 −1。`);
+          extraNote = '暴露回合数不会因为换手清零。';
+        } else {
+          notes.push(`这是第 ${gift.thefts + 1} 次被偷：仍为“拆开”，暴露 ${gift.exposure} 回合与当前价值保持不变。`);
+        }
+      } else if (gift.status === 'damaged') {
+        notes.push(`这是第 ${gift.thefts + 1} 次被偷：仍为“破损”，价值保持公开。`);
+        notes.push('破损额外融化始终每回合 −1，不叠加。');
+      }
+      notes.push('不能偷封存礼物，也不能偷自己。');
+    } else if (action === 'seal') {
+      title = '把这份雪礼封存起来？';
+      notes.push('揭示并锁定当前价值；锁定后不可被偷、不可交换、不可撤销。');
+      if (gift.status === 'intact') {
+        notes.push('这是完整封存：揭示基础价值并锁定，不保留神秘 +1，不进入暴露计时。');
+      } else {
+        notes.push('立即停止融化，锁定当前价值。');
+      }
+      const sealedCount = E.getSealedCount(state, player.id);
+      notes.push(`这将是你的第 ${sealedCount + 1} 件封存（上限 2 件）。`);
+      extraNote = '封存是不可撤销的行动。';
+    }
+
+    const giftSummary = gift
+      ? `
+        <div class="confirm__gift">
+          ${token(gift.owner)}
+          <div class="confirm__gift-name">
+            「${esc(gift.name)}」
+            <small>${esc(state.players[gift.owner].name)}的${formatPackaging(gift)}包装 · 被偷 ${gift.thefts} 次</small>
+          </div>
+          <span class="confirm__gift-status">${formatStatus(gift)}</span>
+        </div>`
+      : '';
+
+    showModal({
+      html: `
+        <div class="confirm">
+          <button class="modal-close" type="button" data-modal-close aria-label="关闭">${icon('close')}</button>
+          <div class="confirm__icon">${icon(meta.icon)}</div>
+          <p class="modal__eyebrow">${meta.label} · 立即生效</p>
+          <h2 class="modal__title" id="modalTitle">${title}</h2>
+          ${giftSummary}
+          <ul class="confirm__notes">
+            ${notes.map((note) => `<li>${esc(note)}</li>`).join('')}
+          </ul>
+          ${extraNote ? `<p class="confirm__note">${icon('info')}${esc(extraNote)}</p>` : ''}
+          <div class="modal-actions">
+            <button class="btn btn--ghost" type="button" data-modal-close>再想想</button>
+            <button class="btn btn--primary" type="button" data-modal-action="confirm" data-autofocus>确认${meta.label}</button>
+          </div>
+        </div>`,
+      variant: 'confirm',
+      kind: 'confirm',
+      dismissible: true,
+      focusSelector: '[data-modal-action="confirm"]',
+      actions: {
+        confirm: commitPendingAction
+      }
+    });
+  }
+
+  function commitPendingAction() {
+    if (!state || !pendingAction || busy) return;
+    const current = pendingAction;
+    pendingAction = null;
+    const swapTarget = current.action === 'swap' ? E.getGift(state, current.giftId) : null;
+    const swapBefore = swapTarget ? swapTarget.status : null;
+    const result = E.applyAction(state, current.action, current.giftId);
+    if (!result.ok) {
+      closeModal({ restoreFocus: false });
+      busy = false;
+      renderAll();
+      showToast(result.reason || '行动没有生效，请再试一次。', 'alert');
+      focusDock();
+      return;
+    }
+    armedAction = null;
+
+    gameMeta.actions.add(current.action);
+    if (gameMeta.actions.size >= 4) unlockAchievement('four-weathers');
+    if (current.action === 'seal') {
+      gameMeta.seals += 1;
+      if (gameMeta.seals >= 2) unlockAchievement('sealed-warmth');
+    }
+    if (current.action === 'swap' && swapBefore && swapBefore !== 'damaged') {
+      const afterTarget = E.getGift(state, current.giftId);
+      if (afterTarget && afterTarget.status === 'damaged') unlockAchievement('ice-breaker');
+    }
+
+    busy = true;
+    closeModal({ restoreFocus: false });
+    renderAll({ pulseGiftId: result.giftId });
+    scheduleAdvance(560);
+  }
+
+  function cancelTargeting() {
+    if (busy) return;
+    const previous = armedAction;
+    armedAction = null;
+    renderAll();
+    if (previous) {
+      const button = $(`.action-btn[data-mode="${previous}"]`, els.dock);
+      if (button) button.focus({ preventScroll: true });
+    }
+  }
+
+  function armAction(action) {
+    if (!state || state.phase !== 'await' || busy || modal.open || aiThinking || activeIsAi()) return;
+    const legal = E.legalActions(state, state.active);
+    if (!legal[action] || !legal[action].ok) {
+      showToast(legal[action] ? legal[action].reason : '这个行动现在不能执行', 'alert');
+      return;
+    }
+    if (action === 'draw') {
+      armedAction = null;
+      renderAll();
+      openActionConfirm('draw', null);
+      return;
+    }
+    if (armedAction === action) {
+      cancelTargeting();
+      return;
+    }
+    armedAction = action;
+    renderAll();
+    const firstTarget = $('.gift-card.is-eligible', els.players);
+    if (firstTarget) {
+      firstTarget.focus({ preventScroll: true });
+    }
+  }
+
+  function pickGift(giftId) {
+    if (!state || !armedAction || state.phase !== 'await' || busy || modal.open || aiThinking || activeIsAi()) return;
+    const eligible = E.eligibleGiftIds(state, state.active, armedAction);
+    if (!eligible.includes(giftId)) return;
+    openActionConfirm(armedAction, giftId);
+  }
+
+  /* ============================================================
+   * 渲染：顶栏与回合条
+   * ========================================================== */
+
+  function renderAll(options) {
+    if (!state) return;
+    const opts = options || {};
+    renderTopCandle();
+    renderTurnBar();
+    renderPlayers(opts);
+    renderCandle();
+    renderLog(opts);
+    renderDock();
+    syncHeader();
+  }
+
+  function syncHeader() {
+    if (!state) return;
+    const blocked = busy || aiThinking;
+    els.headerRulesBtn.disabled = blocked;
+    els.headerRestartBtn.disabled = blocked;
+  }
+
+  function renderTopCandle() {
+    if (!els.topCandle) return;
+    if (!state) {
+      els.topCandle.innerHTML = '';
+      return;
+    }
+    if (state.gameOver) {
+      els.topCandle.innerHTML = `${icon('flame')}<span>蜡烛已燃尽</span>`;
+    } else {
+      els.topCandle.innerHTML = `${icon('flame')}<span>还剩 <b>${state.roundsLeft}</b> 回合</span>`;
+    }
+  }
+
+  function renderTurnBar() {
+    if (!state) return;
+    if (state.gameOver) {
+      const settlement = state.settlement;
+      const winner = state.players[settlement.winnerId];
+      els.turnBar.innerHTML = `
+        <div class="turnbar__top">
+          <div class="turnbar__main">
+            <span class="token token--lg" style="--accent:#e8c581;--soft:rgba(232,197,129,.15);--ink:#f8e1b0" aria-hidden="true">${icon('snow')}</span>
+            <div class="min-w0">
+              <p class="eyebrow">THE CANDLE HAS BURNED OUT</p>
+              <h2 class="turnbar__title">雪停了，礼物留下了。</h2>
+            </div>
+          </div>
+          <div class="turnbar__pills">
+            <span class="pill">${icon('crown')}胜者 <b>${esc(winner.name)}</b>${playerIsAi(winner.id) ? aiBadge() : ''}</span>
+            <span class="pill">${icon('star')}<b>${settlement.rankings[0].total}</b> 分</span>
+          </div>
+        </div>
+        <div class="turnbar__foot">
+          <div class="turnbar__hint">
+            <span>${icon('info')}所有雪礼的价值已经公开。可以查看结算，或留在棋盘上复盘。</span>
+          </div>
+        </div>`;
+      return;
+    }
+
+    const player = activePlayer();
+    const playerIsSnowSpirit = activeIsAi();
+    const total = state.playerCount;
+    let hint = '选择下方的一项行动；每位玩家每回合只做一件事。';
+    let hintClass = '';
+    let hintIcon = 'info';
+    if (armedAction) {
+      hint = ACTION_META[armedAction].target;
+      hintClass = ' is-target';
+      hintIcon = 'eye';
+    } else if (aiThinking) {
+      hint = '雪灵正在思考下一步…';
+      hintClass = ' is-thinking';
+      hintIcon = 'snow';
+    } else if (state.phase === 'safety') {
+      hint = '空手保底已触发，本次行动跳过。';
+      hintIcon = 'ticket';
+    } else if (state.phase === 'blocked') {
+      hint = '没有可执行的行动，本次行动跳过。';
+      hintIcon = 'snow';
+    } else if (state.phase === 'acted' || busy) {
+      hint = '行动已生效，正在进入下一位玩家…';
+      hintIcon = 'snow';
+    } else if (playerIsSnowSpirit) {
+      hint = '雪灵正在准备行动…';
+      hintClass = ' is-thinking';
+      hintIcon = 'snow';
+    }
+    const orderItems = [];
+    for (let i = 0; i < total; i += 1) {
+      const id = (state.roundStart + i) % total;
+      const isDone = i < state.actionIndex;
+      const isCurrent = i === state.actionIndex;
+      orderItems.push(`
+        <li class="order-chip${isCurrent ? ' is-active' : ''}${isDone ? ' is-done' : ''}" ${isCurrent ? 'aria-current="step"' : ''}>
+          ${token(id, 'token--xs')}
+          <span class="order-chip__name">${esc(playerName(id))}</span>
+        </li>`);
+      if (i < total - 1) orderItems.push('<li class="order-arrow" aria-hidden="true">→</li>');
+    }
+
+    els.turnBar.innerHTML = `
+      <div class="turnbar__top">
+        <div class="turnbar__main">
+          ${token(player.id, 'token--lg')}
+          <div class="min-w0">
+            <p class="eyebrow">第 ${state.round} / ${state.totalRounds} 回合 · 第 ${state.actionIndex + 1} / ${total} 位行动</p>
+            <h2 class="turnbar__title"><span class="turnbar__verb">轮到</span><span class="turnbar__name">${esc(player.name)}</span>${playerIsSnowSpirit ? aiBadge() : ''}</h2>
+          </div>
+        </div>
+        <div class="turnbar__pills">
+          <span class="pill">${icon('flame')}剩余 <b>${state.roundsLeft}</b> 回合</span>
+          <span class="pill">${icon('stack')}雪堆 <b>${state.pile.length}</b> 件</span>
+          <span class="pill">${icon('ticket')}券 <b>${player.coupons}</b></span>
+        </div>
+      </div>
+      <div class="turnbar__foot">
+        <div class="turnbar__hint${hintClass}">
+          <span>${icon(hintIcon)}${esc(hint)}</span>
+          ${armedAction ? '<button class="mini-link" type="button" data-ui="cancel-target">取消选择</button>' : ''}
+        </div>
+        <ol class="order-rail" aria-label="本回合行动顺序">
+          ${orderItems.join('')}
+        </ol>
+      </div>`;
+  }
+
+  /* ============================================================
+   * 渲染：玩家与雪礼
+   * ========================================================== */
+
+  function cardAriaLabel(gift) {
+    const owner = state.players[gift.owner];
+    const parts = [];
+    parts.push(`选择${owner.name}的「${gift.name}」`);
+    parts.push(`${formatPackaging(gift)}包装`);
+    parts.push(formatStatus(gift));
+    parts.push(`被偷 ${gift.thefts} 次`);
+    parts.push(`暴露 ${gift.exposure} 回合`);
+    if (E.isRevealed(state, gift)) parts.push(`当前价值 ${gift.value}`);
+    else parts.push('价值保密');
+    if (gift.status === 'sealed') parts.push('已锁定，不融化');
+    else if (gift.status === 'intact') parts.push('下回合不融化');
+    else parts.push(`下回合预计融化 ${E.previewMelt(gift).amount}`);
+    return parts.join('，');
+  }
+
+  function meltTooltip(gift) {
+    if (gift.status === 'sealed') return '已锁定，不融化';
+    if (gift.status === 'intact') return '完整礼物不融化';
+    const pm = E.previewMelt(gift);
+    if (pm.amount === 0) {
+      if (gift.value <= 0) return '价值已融尽，最低保持 0';
+      if (gift.packaging === 'thermal') return '保温未到节点，下回合预计不融化';
+      return '下回合预计不融化';
+    }
+    const bits = [];
+    if (pm.packagingAmount > 0) bits.push(`${formatPackaging(gift)} −${pm.packagingAmount}`);
+    if (pm.damageAmount > 0) bits.push('破损额外 −1');
+    const currentRoundNote = gift.freshOpen
+      ? '；本回合新拆开，当回合不融化'
+      : gift.freshBreak
+        ? '；本回合新破损，当回合仅额外 −1'
+        : '';
+    return `下回合预计融化 −${pm.amount}${bits.length ? `（${bits.join(' + ')}）` : ''}${currentRoundNote}`;
+  }
+
+  function giftCardHTML(gift, options) {
+    const opts = options || {};
+    const eligible = Boolean(opts.eligible);
+    const dimmed = Boolean(opts.dimmed);
+    const pulse = Boolean(opts.pulse);
+    const style = Art.GIFT_PALETTES[(gift.id - 1) % Art.GIFT_PALETTES.length];
+    const revealed = E.isRevealed(state, gift);
+    const statusLabel = formatStatus(gift);
+    const pm = E.previewMelt(gift);
+    const sealed = gift.status === 'sealed';
+
+    let valueLabel = '秘密';
+    let valueText = '?';
+    if (revealed) {
+      valueLabel = sealed ? '锁定' : gift.status === 'intact' ? '价值' : '现值';
+      valueText = String(gift.value);
+    }
+
+    let exposureHtml = String(gift.exposure);
+    let exposureClass = '';
+    if (sealed) {
+      exposureHtml = `${gift.exposure}<small>冻结</small>`;
+      exposureClass = ' metric--frozen';
+    }
+
+    let meltHtml = '';
+    if (sealed) {
+      meltHtml = `<div class="metric metric--locked" title="已锁定，不融化"><span class="metric__label">下回合</span><span class="metric__value">已锁定，不融化</span></div>`;
+    } else if (gift.status === 'intact') {
+      meltHtml = `<div class="metric metric--no-melt" title="完整礼物不融化"><span class="metric__label">下回合</span><span class="metric__value">不融化</span></div>`;
+    } else {
+      const value = pm.amount > 0 ? `−${pm.amount}` : '0';
+      let suffix = '';
+      if (pm.amount === 0) {
+        if (gift.value <= 0) suffix = '<small>融尽</small>';
+        else if (gift.packaging === 'thermal') suffix = '<small>保温</small>';
+      }
+      meltHtml = `<div class="metric metric--melt" title="${attr(meltTooltip(gift))}"><span class="metric__label">下回合</span><span class="metric__value">${value}${suffix}</span></div>`;
+    }
+
+    const theftClass = gift.status === 'damaged' || gift.thefts >= 2
+      ? ' theft--danger'
+      : gift.thefts === 1
+        ? ' theft--warning'
+        : '';
+    const classes = [
+      'gift-card',
+      `status-${gift.status}`,
+      eligible ? 'is-eligible' : '',
+      dimmed ? 'is-dimmed' : '',
+      pulse ? 'is-pulsing' : ''
+    ].filter(Boolean).join(' ');
+
+    const statusIcon = sealed ? icon('lock') : '';
+    const packIcon = gift.packaging === 'thin' ? icon('paper') : icon('warm');
+    const bonus = state.revealedAll && gift.status === 'intact'
+      ? '<span class="gift-card__bonus">+1 神秘</span>'
+      : '';
+    const sealMark = sealed
+      ? `<span class="gift-card__seal" aria-hidden="true">${icon('lock')}</span>`
+      : '';
+    const interactiveAttrs = eligible
+      ? ` role="button" tabindex="0" aria-label="${attr(cardAriaLabel(gift) + '。点击选择')}"`
+      : '';
+
+    return `
+      <article class="${classes}" data-gift-id="${gift.id}" style="--gift-glow:${style.glow};"${interactiveAttrs}>
+        <div class="gift-card__art">
+          ${Art.giftArtSVG(gift, 'card')}
+          <span class="gift-tag gift-tag--status gift-tag--${gift.status}">${statusIcon}${statusLabel}</span>
+          <span class="gift-tag gift-tag--pack">${packIcon}${formatPackaging(gift)}</span>
+          ${sealMark}
+          <span class="gift-card__value${revealed ? '' : ' is-hidden'}" title="${revealed ? (sealed ? '已锁定价值' : '当前价值') : '基础价值尚未公开'}">
+            <small>${valueLabel}</small>
+            <strong>${valueText}</strong>
+          </span>
+          ${bonus}
+        </div>
+        <div class="gift-card__info">
+          <div class="gift-card__name-row">
+            <h4 class="gift-card__name">${esc(gift.name)}</h4>
+            <span class="gift-card__number">#${String(gift.id).padStart(2, '0')}</span>
+          </div>
+          <div class="gift-card__metrics">
+            <div class="metric${exposureClass}" title="暴露回合数">
+              <span class="metric__label">暴露</span>
+              <span class="metric__value">${exposureHtml}</span>
+            </div>
+            ${meltHtml}
+          </div>
+          <div class="gift-card__foot">
+            <span class="theft${theftClass}">被偷 ${gift.thefts} 次</span>
+          </div>
+        </div>
+      </article>`;
+  }
+
+  function renderPlayers(options) {
+    if (!state) return;
+    const opts = options || {};
+    const n = state.playerCount;
+    const targeting = Boolean(armedAction) && state.phase === 'await' && !busy && !aiThinking && !activeIsAi() && !state.gameOver;
+    const eligibleIds = targeting
+      ? new Set(E.eligibleGiftIds(state, state.active, armedAction))
+      : new Set();
+    els.players.dataset.count = String(n);
+
+    const panels = [];
+    for (let id = 0; id < n; id += 1) {
+      const player = state.players[id];
+      const style = playerStyle(id);
+      const isActive = !state.gameOver && id === state.active;
+      const isAi = playerIsAi(id);
+      const role = isActive
+        ? (isAi
+          ? `<span class="live-dot"></span>${aiThinking ? '雪灵思考中' : '雪灵行动中'}`
+          : '<span class="live-dot"></span>行动中')
+        : (isAi ? 'SNOW SPIRIT' : `PLAYER 0${id + 1}`);
+      const gifts = E.getPlayerGifts(state, id);
+      const hand = gifts.length > 0
+        ? gifts.map((gift) => giftCardHTML(gift, {
+          eligible: targeting && eligibleIds.has(gift.id),
+          dimmed: targeting && !eligibleIds.has(gift.id),
+          pulse: opts.pulseGiftId === gift.id
+        })).join('')
+        : `
+          <div class="empty-hand">
+            <span class="empty-hand__mark">${icon('gift')}</span>
+            <div><strong>${state.gameOver ? '没有留下雪礼' : '手上还没有雪礼'}</strong>${state.gameOver ? '这一局，空手而归。' : '从雪堆取一件，或把别人的换过来。'}</div>
+          </div>`;
+
+      panels.push(`
+        <article class="player-panel${isActive ? ' is-active' : ''}${isAi ? ' is-ai' : ''}" style="--accent:${style.accent};--soft:${style.soft};--ink:${style.ink}" aria-label="${attr(player.name)}的雪礼">
+          <header class="player-panel__head">
+            ${token(id)}
+            <div class="player-panel__who">
+              <p class="player-panel__role">${role}</p>
+              <div class="player-panel__name-row">
+                <h3 class="player-panel__name" title="${attr(player.name)}">${esc(player.name)}</h3>
+                ${isAi ? aiBadge() : ''}
+              </div>
+            </div>
+            <div class="player-panel__stats">
+              <span class="stat-chip" title="交换券">${icon('ticket')}<b>${player.coupons}</b></span>
+              <span class="stat-chip stat-chip--sealed" title="已封存 / 上限">${icon('lock')}<b>${E.getSealedCount(state, id)}</b><small>/2</small></span>
+            </div>
+          </header>
+          <div class="hand">${hand}</div>
+        </article>`);
+    }
+    els.players.innerHTML = panels.join('');
+  }
+
+  /* ============================================================
+   * 渲染：蜡烛与纪事
+   * ========================================================== */
+
+  function renderCandle() {
+    if (!state) return;
+    const rem = state.roundsLeft;
+    const gameOver = state.gameOver;
+    const startPlayer = state.players[state.roundStart];
+    const sub = gameOver
+      ? '蜡烛燃尽，雪停了。'
+      : `第 ${state.round} / ${state.totalRounds} 回合 · 先手 ${esc(startPlayer.name)}`;
+
+    els.candleCard.innerHTML = `
+      <div class="candle-card__info">
+        <p class="eyebrow">${gameOver ? 'THE CANDLE HAS BURNED OUT' : 'THE CANDLE'}</p>
+        <div class="candle-card__count">
+          <span class="candle-card__big">${rem}</span>
+          <span class="candle-card__unit">回合</span>
+        </div>
+        <p class="candle-card__sub">${sub}</p>
+        <div class="candle-card__meta">
+          <span class="candle-mini">${icon('flame')}蜡烛每回合燃去一截</span>
+          <span class="candle-mini">${icon('stack')}雪堆 <b>${state.pile.length}</b> 件</span>
+        </div>
+      </div>
+      <button class="candle-visual" type="button" data-ui="open-secrets-candle" aria-label="对着蜡烛许个愿，打开雪夜秘密匣" title="对着蜡烛许个愿">
+        ${Art.candleSVG(rem)}
+      </button>`;
+  }
+
+  function renderLog(options) {
+    if (!state) return;
+    const opts = options || {};
+    const oldTop = els.logList.scrollTop;
+    const count = state.logs.length;
+    const shouldScroll = opts.forceLogScroll || count !== lastLogCount;
+    const html = state.logs.map((entry) => {
+      const kind = entry.kind || 'action';
+      const details = entry.details && entry.details.length
+        ? `<ul class="log-entry__details">${entry.details.map((line) => `<li>${esc(line)}</li>`).join('')}</ul>`
+        : '';
+      const roundTag = kind === 'round' ? '' : `<span class="log-entry__round">回合 ${entry.round}</span>`;
+      return `
+        <article class="log-entry log-entry--${kind}">
+          <span class="log-entry__icon" aria-hidden="true">${icon(LOG_ICONS[kind] || 'snow')}</span>
+          <div class="log-entry__body">
+            <p class="log-entry__text">${roundTag}${esc(entry.text)}</p>
+            ${details}
+          </div>
+        </article>`;
+    }).join('');
+    els.logList.innerHTML = html || '<p class="log-entry__text">火还亮着，故事还没开始。</p>';
+    lastLogCount = count;
+    requestAnimationFrame(() => {
+      if (!els.logList) return;
+      els.logList.scrollTop = shouldScroll ? els.logList.scrollHeight : oldTop;
+    });
+  }
+
+  /* ============================================================
+   * 渲染：底部行动坞
+   * ========================================================== */
+
+  function renderDock() {
+    if (!state) {
+      els.dock.innerHTML = '';
+      return;
+    }
+
+    if (state.gameOver) {
+      els.dock.innerHTML = `
+        <div class="dock__inner">
+          <div class="dock__head">
+            <div class="dock__who">${icon('snow')}<span>蜡烛已燃尽</span></div>
+            <div class="dock__hint">雪礼已经定格。查看结算，或再点一支蜡烛。</div>
+          </div>
+          <div class="dock__actions dock__actions--end">
+            <button class="btn btn--ghost" type="button" data-ui="view-settlement">${icon('crown')}<span>查看结算</span></button>
+            <button class="btn btn--primary" type="button" data-ui="play-again">${icon('restart')}<span>再开一局</span></button>
+          </div>
+        </div>`;
+      return;
+    }
+
+    const player = activePlayer();
+    const isAiTurn = activeIsAi();
+    const legal = !isAiTurn && state.phase === 'await' && !busy && !aiThinking
+      ? E.legalActions(state, state.active)
+      : null;
+
+    let hint;
+    let hintClass = '';
+    if (isAiTurn) {
+      if (aiThinking) {
+        hint = '雪灵正在思考下一步…';
+        hintClass = ' is-thinking';
+      } else if (state.phase === 'acted' || busy) {
+        hint = '行动已生效，正在进入下一位…';
+      } else if (state.phase === 'safety') {
+        hint = '雪灵空手保底，跳过本次行动。';
+      } else if (state.phase === 'blocked') {
+        hint = '雪灵没有可执行的行动，跳过本次行动。';
+      } else {
+        hint = '雪灵正在行动…';
+      }
+    } else if (armedAction) {
+      hint = `<strong>${esc(ACTION_META[armedAction].target)}</strong>`;
+    } else if (state.phase === 'acted' || busy) {
+      hint = '行动已生效，正在进入下一位…';
+    } else if (state.phase === 'safety') {
+      hint = '空手保底已触发，跳过本次行动。';
+    } else if (state.phase === 'blocked') {
+      hint = '没有可执行的行动，跳过本次行动。';
+    } else {
+      hint = '本回合只能做一件事，四选一。';
+    }
+
+    const buttons = ACTION_ORDER.map((key) => {
+      const meta = ACTION_META[key];
+      const enabled = Boolean(legal && legal[key] && legal[key].ok);
+      const reason = legal && legal[key] && legal[key].reason ? legal[key].reason : '';
+      const pressed = armedAction === key;
+      const hideHint = !enabled;
+      let smallText = meta.hint;
+      if (hideHint) {
+        if (isAiTurn) {
+          smallText = aiThinking ? '雪灵思考中' : '雪灵行动中';
+        } else if (state.phase === 'await' && !busy) {
+          smallText = reason || '当前不可用';
+        } else {
+          smallText = '等待回合推进';
+        }
+      }
+      return `
+        <button
+          class="action-btn action-btn--${key}"
+          type="button"
+          data-mode="${key}"
+          aria-pressed="${pressed}"
+          title="${attr(smallText)}"
+          ${enabled ? '' : 'disabled'}
+        >
+          <span class="action-btn__icon" aria-hidden="true">${icon(meta.icon)}</span>
+          <span class="action-btn__text"><strong>${meta.label}</strong><small>${esc(smallText)}</small></span>
+          ${key === 'swap' ? '<span class="action-btn__cost">1 券</span>' : ''}
+        </button>`;
+    }).join('');
+
+    els.dock.innerHTML = `
+      <div class="dock__inner${isAiTurn ? ' is-ai' : ''}">
+        <div class="dock__head">
+          <div class="dock__who">${token(player.id, 'token--xs')}<b>${esc(player.name)}</b>${isAiTurn ? aiBadge() : ''}</div>
+          <div class="dock__hint${hintClass}">${hint}</div>
+          ${armedAction ? '<button class="mini-link dock__cancel" type="button" data-ui="cancel-target">取消</button>' : ''}
+        </div>
+        <div class="dock__actions">${buttons}</div>
+      </div>`;
+  }
+
+  function openSettlement() {
+    if (!state || !state.settlement) return;
+    evaluateSettlementSecrets();
+    const settlement = state.settlement;
+    const winner = settlement.rankings.find((row) => row.rank === 1);
+    const results = settlement.rankings.map((row) => {
+      const isWinner = row.playerId === settlement.winnerId;
+      const giftChips = row.gifts.map((gift) => {
+        const valueText = gift.bonus > 0
+          ? `${gift.valueContribution}${gift.bonus > 0 ? ' +1' : ''}`
+          : String(gift.contribution);
+        return `<span class="result-gift result-gift--${gift.status}">${esc(gift.name)} <b>${valueText}</b></span>`;
+      }).join('');
+      const tieText = row.tiebreak === 'random'
+        ? '同分同比 · 随机定序'
+        : `完整未封存 ${row.intactCount} · 封存 ${row.sealedCount}`;
+      return `
+        <article class="result-card${isWinner ? ' is-winner' : ''}">
+          <div class="result-card__top">
+            <span class="result-rank">${row.rank}</span>
+            <div class="result-who">
+              ${token(row.playerId, 'token--sm')}
+              <div class="min-w0">
+                <div class="name-line">
+                  <strong>${esc(row.name)}</strong>
+                  ${playerIsAi(row.playerId) ? aiBadge() : ''}
+                </div>
+                <small>${tieText}</small>
+              </div>
+            </div>
+            <div class="result-score">${row.total}<small>分</small></div>
+          </div>
+          <div class="result-formula">
+            <span>封存 <b>${row.sealedValue}</b></span>
+            <span>未封存 <b>${row.handValue}</b></span>
+            <span>神秘 <b>+${row.mystery}</b></span>
+          </div>
+          <div class="result-gifts">${giftChips}</div>
+        </article>`;
+    }).join('');
+
+    showModal({
+      html: `
+        <div class="settle">
+          <div class="settle__hero">
+            <p class="eyebrow">THE CANDLE HAS BURNED OUT</p>
+            <h2 class="settle__title" id="modalTitle">雪停了，礼物留下了。</h2>
+            <p class="settle__sub">第 ${state.round} 回合 · 蜡烛燃尽 · 立即结算</p>
+            <div class="winner">
+              <div class="winner__crown">${icon('crown')}</div>
+              <div class="winner__token">${token(settlement.winnerId, 'token--lg')}</div>
+              <p class="winner__label">THIS YEAR'S MELTING WINNER</p>
+              <h3 class="winner__name">${esc(settlement.winnerName)}${playerIsAi(settlement.winnerId) ? aiBadge() : ''}</h3>
+              <p class="winner__score"><strong>${winner.total}</strong><span>分</span></p>
+              <p class="winner__rule">${esc(settlement.decidingText)}</p>
+            </div>
+          </div>
+          <div class="settle__body">
+            <div class="settle__section-head">
+              <h3>雪礼清单</h3>
+              <span>交换券不计分</span>
+            </div>
+            <div class="results">${results}</div>
+            <p class="settle__note">总分 = 封存礼物价值 + 手中未封存礼物当前价值 + 完整未封存礼物每件 +1 神秘加成。<br>平局依次比较：完整未封存礼物数量 → 封存件数 → 随机。</p>
+            ${settlementSecretLine()}
+            <div class="settle__actions">
+              <button class="btn btn--ghost" type="button" data-modal-action="board">留在棋盘</button>
+              <button class="btn btn--primary" type="button" data-modal-action="again" data-autofocus>再开一局</button>
+            </div>
+          </div>
+        </div>`,
+      variant: 'settlement',
+      kind: 'settlement',
+      dismissible: false,
+      focusSelector: '[data-modal-action="again"]',
+      actions: {
+        again: () => {
+          closeAllConfetti();
+          openSetup({
+            count: lastConfig.playerCount,
+            names: lastConfig.names,
+            mode: lastConfig.mode,
+            returnTo: 'settlement'
+          });
+        },
+        board: () => {
+          closeModal({ restoreFocus: false });
+          renderAll();
+          closeAllConfetti();
+          setTimeout(focusDock, 50);
+        }
+      }
+    });
+
+    setTimeout(() => burstConfetti(), 160);
+  }
+
+  /* ============================================================
+   * 轻提示与彩纸
+   * ========================================================== */
+
+  function showToast(text, iconName, duration) {
+    if (!els.toastStack) return;
+    const toast = document.createElement('div');
+    toast.className = 'toast';
+    toast.innerHTML = `${icon(iconName || 'snow')}<span class="toast__text"></span>`;
+    toast.querySelector('.toast__text').textContent = text;
+    els.toastStack.appendChild(toast);
+    while (els.toastStack.children.length > 2) {
+      els.toastStack.removeChild(els.toastStack.firstElementChild);
+    }
+    const timeout = setTimeout(() => {
+      toast.classList.add('is-leaving');
+      setTimeout(() => {
+        if (toast.parentNode) toast.remove();
+      }, 280);
+    }, duration || 2600);
+    toast.addEventListener('animationend', (event) => {
+      if (event.animationName === 'toastOut') clearTimeout(timeout);
+    });
+  }
+
+  function burstConfetti() {
+    if (!els.confetti) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    closeAllConfetti();
+    const colors = ['#e8c581', '#f3dfb1', '#ec7e6c', '#68c2a7', '#a9e2da', '#f4b36d', '#9fb4ef', '#f7f1e4'];
+    const count = window.innerWidth <= 700 ? 36 : 64;
+    const fragment = document.createDocumentFragment();
+    for (let i = 0; i < count; i += 1) {
+      const piece = document.createElement('span');
+      piece.className = 'confetti__piece';
+      const size = 5 + Math.random() * 6;
+      piece.style.left = `${Math.random() * 100}%`;
+      piece.style.background = colors[Math.floor(Math.random() * colors.length)];
+      piece.style.width = `${size}px`;
+      piece.style.height = `${size * (Math.random() > 0.55 ? 1.8 : 1)}px`;
+      piece.style.borderRadius = Math.random() > 0.7 ? '50%' : '2px';
+      piece.style.setProperty('--drift', `${(Math.random() - 0.5) * 170}px`);
+      piece.style.setProperty('--spin', `${360 + Math.random() * 900}deg`);
+      piece.style.setProperty('--duration', `${2.8 + Math.random() * 1.8}s`);
+      piece.style.setProperty('--delay', `${Math.random() * 0.7}s`);
+      fragment.appendChild(piece);
+    }
+    els.confetti.appendChild(fragment);
+    setTimeout(closeAllConfetti, 5200);
+  }
+
+  function closeAllConfetti() {
+    if (els.confetti) els.confetti.innerHTML = '';
+  }
+
+  /* ============================================================
+   * 后端雪景：canvas 飘雪
+   * ========================================================== */
+
+  function initSnow() {
+    const canvas = els.snowCanvas;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let width = 0;
+    let height = 0;
+    let dpr = 1;
+    let flakes = [];
+    let lastTime = 0;
+    let raf = null;
+
+    function makeFlakes() {
+      const count = width < 620 ? 34 : width < 1024 ? 52 : 72;
+      flakes = Array.from({ length: count }, () => ({
+        x: Math.random() * width,
+        y: Math.random() * height,
+        r: 0.7 + Math.random() * 2.1,
+        speed: 12 + Math.random() * 28,
+        drift: -8 + Math.random() * 16,
+        phase: Math.random() * Math.PI * 2,
+        sway: 8 + Math.random() * 18,
+        alpha: 0.28 + Math.random() * 0.48
+      }));
+    }
+
+    function resize() {
+      width = window.innerWidth;
+      height = window.innerHeight;
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.max(1, Math.floor(width * dpr));
+      canvas.height = Math.max(1, Math.floor(height * dpr));
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      makeFlakes();
+      draw(0);
+    }
+
+    function drawSample() {
+      ctx.clearRect(0, 0, width, height);
+      for (const flake of flakes) {
+        drawFlake(flake);
+      }
+    }
+
+    function drawFlake(flake) {
+      ctx.beginPath();
+      ctx.fillStyle = `rgba(247, 244, 236, ${flake.alpha})`;
+      ctx.arc(flake.x, flake.y, flake.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function draw(delta) {
+      ctx.clearRect(0, 0, width, height);
+      const dt = Math.min(delta / 1000, 0.05);
+      for (const flake of flakes) {
+        if (!reduce.matches) {
+          flake.y += flake.speed * dt;
+          flake.x += (flake.drift + Math.sin(flake.phase + flake.y * 0.008) * flake.sway) * dt;
+          flake.phase += dt * 0.35;
+          if (flake.y > height + 12) {
+            flake.y = -12;
+            flake.x = Math.random() * width;
+          }
+          if (flake.x < -20) flake.x = width + 18;
+          if (flake.x > width + 20) flake.x = -18;
+        }
+        drawFlake(flake);
+      }
+    }
+
+    function frame(now) {
+      if (!lastTime) lastTime = now;
+      const delta = now - lastTime;
+      lastTime = now;
+      draw(delta);
+      raf = requestAnimationFrame(frame);
+    }
+
+    function start() {
+      if (raf) return;
+      if (reduce.matches) {
+        drawSample();
+        return;
+      }
+      lastTime = 0;
+      raf = requestAnimationFrame(frame);
+    }
+
+    function stop() {
+      if (raf) cancelAnimationFrame(raf);
+      raf = null;
+    }
+
+    resize();
+    start();
+    window.addEventListener('resize', () => {
+      stop();
+      resize();
+      start();
+    }, { passive: true });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) stop();
+      else start();
+    });
+    if (reduce.addEventListener) {
+      reduce.addEventListener('change', () => {
+        stop();
+        if (reduce.matches) drawSample();
+        else start();
+      });
+    }
+    snow = { stop, start };
+  }
+
+  /* ============================================================
+   * 事件绑定
+   * ========================================================== */
+
+  function handleModalAction(event, button) {
+    const name = button.dataset.modalAction;
+    const handler = modal.actions[name];
+    if (typeof handler === 'function') {
+      event.preventDefault();
+      handler(event, button);
+    }
+  }
+
+  function handleClick(event) {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+
+    const modalClose = target.closest('[data-modal-close]');
+    if (modalClose && modal.open) {
+      event.preventDefault();
+      dismissModal();
+      return;
+    }
+
+    const modalAction = target.closest('[data-modal-action]');
+    if (modalAction && modal.open) {
+      handleModalAction(event, modalAction);
+      return;
+    }
+
+    if (!modal.open && !busy && !aiThinking && state && state.phase === 'await' && !activeIsAi()) {
+      const giftCard = target.closest('.gift-card.is-eligible');
+      if (giftCard && els.players.contains(giftCard)) {
+        event.preventDefault();
+        pickGift(Number(giftCard.dataset.giftId));
+        return;
+      }
+    }
+
+    const modeButton = target.closest('[data-mode]');
+    if (modeButton && els.dock.contains(modeButton)) {
+      event.preventDefault();
+      armAction(modeButton.dataset.mode);
+      return;
+    }
+
+    const ui = target.closest('[data-ui]');
+    if (!ui) return;
+    const action = ui.dataset.ui;
+
+    if (action === 'open-letter') {
+      event.preventDefault();
+      openLetter({ from: 'welcome' });
+      return;
+    }
+    if (action === 'open-secrets' || action === 'open-secrets-candle') {
+      event.preventDefault();
+      if (!modal.open && !busy && !aiThinking) {
+        openSecretCabinet({
+          returnTo: 'game',
+          source: action === 'open-secrets-candle' ? 'candle' : 'brand'
+        });
+      }
+      return;
+    }
+    if (action === 'cancel-target') {
+      event.preventDefault();
+      cancelTargeting();
+      return;
+    }
+    if (action === 'open-rules') {
+      event.preventDefault();
+      if (!busy && !aiThinking) openRules(null);
+      return;
+    }
+    if (action === 'restart') {
+      event.preventDefault();
+      openRestartConfirm();
+      return;
+    }
+    if (action === 'view-settlement') {
+      event.preventDefault();
+      openSettlement();
+      return;
+    }
+    if (action === 'play-again') {
+      event.preventDefault();
+      openSetup({
+        count: lastConfig.playerCount,
+        names: lastConfig.names,
+        mode: lastConfig.mode,
+        returnTo: state && state.gameOver ? 'game' : 'game'
+      });
+      return;
+    }
+  }
+
+  function handleKeydown(event) {
+    if (modal.open) {
+      if (event.key === 'Escape') {
+        if (modal.dismissible) {
+          event.preventDefault();
+          dismissModal();
+        }
+        return;
+      }
+      trapModalFocus(event);
+      return;
+    }
+
+    if (event.key === 'Escape' && armedAction) {
+      event.preventDefault();
+      cancelTargeting();
+      return;
+    }
+
+    if ((event.key === 'Enter' || event.key === ' ') && state && state.phase === 'await' && !busy && !aiThinking && humanCanAct()) {
+      const target = event.target;
+      if (target instanceof Element) {
+        const giftCard = target.closest('.gift-card.is-eligible');
+        if (giftCard && els.players.contains(giftCard)) {
+          event.preventDefault();
+          pickGift(Number(giftCard.dataset.giftId));
+        }
+      }
+    }
+  }
+
+  function handleSubmit(event) {
+    if (event.target && event.target.id === 'setupForm' && modal.open && modal.kind === 'setup') {
+      event.preventDefault();
+      startGameFromSetup();
+    }
+  }
+
+  function handleScrimClick() {
+    if (modal.open && modal.dismissible) dismissModal();
+  }
+
+  function init() {
+    initSnow();
+    loadSecretProgress();
+    document.addEventListener('click', handleClick);
+    document.addEventListener('keydown', handleKeydown);
+    document.addEventListener('submit', handleSubmit);
+    els.overlayScrim.addEventListener('click', handleScrimClick);
+    els.modalContent.addEventListener('input', () => {
+      if (modal.open && modal.kind === 'setup') {
+        const error = $('#setupError', els.modalContent);
+        if (error) {
+          error.hidden = true;
+          error.textContent = '';
+        }
+      }
+    });
+    els.modalContent.addEventListener('scroll', () => {}, { passive: true });
+    openWelcome();
+  }
+
+  /* 调试入口：只在地址带 #debug 时暴露，方便检查边界局面与截图。 */
+  function installDebugApi() {
+    window.__SnowSwapUI = {
+      getState: () => state,
+      isModalOpen: () => modal.open,
+      isBusy: () => busy,
+      isAiThinking: () => aiThinking,
+      getArmedAction: () => armedAction,
+      getAiSeats: () => Array.from(aiSeats),
+      refresh: (options) => renderAll(options || { forceLogScroll: true }),
+      handleTurnStart,
+      getSecrets: () => ({ unlocked: Object.assign({}, secretProgress.unlocked) }),
+      setStateForTest(next, options) {
+        clearTransitionTimers();
+        if (modal.open) closeModal({ restoreFocus: false });
+        state = next;
+        aiSeats = new Set(options && Array.isArray(options.aiSeats) ? options.aiSeats : []);
+        gameMeta = freshGameMeta();
+        gameStarted = true;
+        busy = false;
+        armedAction = null;
+        pendingAction = null;
+        aiThinking = false;
+        lastLogCount = -1;
+        els.app.hidden = false;
+        els.app.inert = false;
+        renderAll({ forceLogScroll: true });
+      },
+      openSafetyModal,
+      openBlockedModal,
+      openSettlement,
+      openActionConfirm
+    };
+  }
+  if (location.hash === '#debug' || location.search.indexOf('debug=1') !== -1) {
+    installDebugApi();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();

@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#081c1e">
+  <meta name="description" content="《融雪交换》——一款会融化的圣诞礼物交换游戏。十件雪礼、八段蜡烛，可同屏轮流，也可独自挑战雪灵，在雪停之前把温暖留住。">
+  <title>融雪交换 · 一份会融化的圣诞礼物</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230b2b2e'/%3E%3Cpath d='M32 9v46M12 18l40 28M52 18 12 46' stroke='%23a9e2da' stroke-width='4' stroke-linecap='round'/%3E%3Ccircle cx='32' cy='32' r='7' fill='%23e8c581'/%3E%3C/svg%3E">
+  <style>
+/*__STYLES__*/
+  </style>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="svg-sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-gift" viewBox="0 0 24 24">
+      <rect x="4" y="9" width="16" height="11" rx="2"/>
+      <path d="M3.5 9h17M12 9v11"/>
+      <path d="M12 9C10.2 9 7.7 8.6 7.7 6.5 7.7 4.5 10.4 4 12 9Zm0 0c1.8 0 4.3-.4 4.3-2.5C16.3 4.5 13.6 4 12 9Z"/>
+    </symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24">
+      <path d="M2.6 12S6.1 5.6 12 5.6 21.4 12 21.4 12 17.9 18.4 12 18.4 2.6 12 2.6 12Z"/>
+      <circle cx="12" cy="12" r="2.8"/>
+    </symbol>
+    <symbol id="i-swap" viewBox="0 0 24 24">
+      <path d="M3.5 8.2h15.2m0 0-3.2-3.1m3.2 3.1-3.2 3.1M20.5 15.8H5.3m0 0 3.2 3.1m-3.2-3.1 3.2-3.1"/>
+    </symbol>
+    <symbol id="i-seal" viewBox="0 0 24 24">
+      <rect x="5" y="10" width="14" height="10" rx="2.2"/>
+      <path d="M8.2 10V7.3a3.8 3.8 0 0 1 7.6 0V10"/>
+      <circle cx="12" cy="15" r="1.2" fill="currentColor" stroke="none"/>
+      <path d="M12 16.2v2"/>
+    </symbol>
+    <symbol id="i-ticket" viewBox="0 0 24 24">
+      <path d="M3 8.5a2 2 0 0 0 0 4v4.8h18v-4.8a2 2 0 0 1 0-4V4H3ZM14.5 6v12" stroke-dasharray="1.6 2.6"/>
+    </symbol>
+    <symbol id="i-stack" viewBox="0 0 24 24">
+      <path d="m4 8.2 8-3.7 8 3.7-8 3.7-8-3.7Z"/>
+      <path d="m4 12.2 8 3.7 8-3.7M4 16.2l8 3.7 8-3.7"/>
+    </symbol>
+    <symbol id="i-book" viewBox="0 0 24 24">
+      <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5V5.5Z"/>
+      <path d="M4 18.5A2.5 2.5 0 0 1 6.5 16H20M8 7h8M8 10.5h5.5"/>
+    </symbol>
+    <symbol id="i-restart" viewBox="0 0 24 24">
+      <path d="M4 4.5v6h6"/>
+      <path d="M5.2 15.6a8 8 0 1 0 .6-8.3L4 10.5"/>
+    </symbol>
+    <symbol id="i-close" viewBox="0 0 24 24">
+      <path d="m6 6 12 12M18 6 6 18"/>
+    </symbol>
+    <symbol id="i-snow" viewBox="0 0 24 24">
+      <path d="M12 2.3v19.4M3.6 7.1l16.8 9.8M20.4 7.1 3.6 16.9"/>
+      <path d="m9.1 4 2.9 1.9L14.9 4M9.1 20l2.9-1.9L14.9 20M4.5 10.2l.7-3.3 3.3-.8M19.5 13.8l-.7 3.3-3.3.8M4.5 13.8l.7 3.3 3.3.8M19.5 10.2l-.7-3.3-3.3-.8"/>
+    </symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24">
+      <path d="M4.5 12h15m0 0-5.7-5.7M19.5 12l-5.7 5.7"/>
+    </symbol>
+    <symbol id="i-arrow-left" viewBox="0 0 24 24">
+      <path d="M19.5 12h-15m0 0 5.7-5.7M4.5 12l5.7 5.7"/>
+    </symbol>
+    <symbol id="i-crown" viewBox="0 0 24 24">
+      <path d="M3 8.1 7.6 12 12 5l4.4 7L21 8.1l-2.1 10.2H5.1L3 8.1Z" fill="currentColor" stroke="none"/>
+      <path d="M5.1 18.3h13.8" />
+    </symbol>
+    <symbol id="i-sparkle" viewBox="0 0 24 24">
+      <path d="m11 3 1.8 5.2L18 10l-5.2 1.8L11 17l-1.8-5.2L4 10l5.2-1.8L11 3Z"/>
+      <path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z"/>
+    </symbol>
+    <symbol id="i-flame" viewBox="0 0 24 24">
+      <path d="M12.2 2.7c.4 3.5-3.9 5.2-3.9 10.2a5.7 5.7 0 0 0 11.4 0c0-2.7-1.4-4.6-3.1-6.1.1 2.1-.5 3.3-1.4 4.1.2-3.3-1.1-6-3-8.2Z"/>
+      <path d="M12 21.4a3 3 0 0 0 3-3c0-1.6-1.2-2.5-3-4.1-1.8 1.6-3 2.5-3 4.1a3 3 0 0 0 3 3Z"/>
+    </symbol>
+    <symbol id="i-star" viewBox="0 0 24 24">
+      <path d="M12 2.8 14.8 8.6 21.2 9.5 16.6 14 17.7 20.4 12 17.4 6.3 20.4 7.4 14 2.8 9.5 9.2 8.6 12 2.8Z" fill="currentColor" stroke="none"/>
+    </symbol>
+    <symbol id="i-pine" viewBox="0 0 24 24">
+      <path d="M12 2.5 6.6 9.2h3L4.8 15h3.1L3.2 21h17.6l-4.7-6h3.1l-4.8-5.8h3L12 2.5Z" fill="currentColor" stroke="none"/>
+      <path d="M12 20.4v2.2" stroke-width="2"/>
+    </symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24">
+      <path d="M18 9.2a6 6 0 0 0-12 0c0 6.3-2.7 6.5-2.7 8.6h17.4c0-2.1-2.7-2.3-2.7-8.6Z"/>
+      <path d="M10 21a2.1 2.1 0 0 0 4 0M12 3.1V2"/>
+    </symbol>
+    <symbol id="i-users" viewBox="0 0 24 24">
+      <circle cx="9" cy="8" r="3.2"/>
+      <path d="M3.5 20c0-3.4 2.4-5.4 5.5-5.4s5.5 2 5.5 5.4"/>
+      <path d="M16.5 5.3a3 3 0 0 1 0 5.8M17 14.8c2.2.6 3.8 2.3 3.8 5"/>
+    </symbol>
+    <symbol id="i-cookie" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="8.4"/>
+      <circle cx="9" cy="9.5" r="1.2" fill="currentColor" stroke="none"/>
+      <circle cx="14.8" cy="10.2" r="1.1" fill="currentColor" stroke="none"/>
+      <circle cx="12.1" cy="14.8" r="1.2" fill="currentColor" stroke="none"/>
+      <circle cx="8.2" cy="14.9" r=".9" fill="currentColor" stroke="none"/>
+      <circle cx="16.2" cy="15.3" r=".8" fill="currentColor" stroke="none"/>
+    </symbol>
+    <symbol id="i-paper" viewBox="0 0 24 24">
+      <path d="M5 3.5h10l4 4V20H5V3.5Z"/>
+      <path d="M15 3.5V8h4M8 12h8M8 15.5h5"/>
+    </symbol>
+    <symbol id="i-warm" viewBox="0 0 24 24">
+      <path d="M8 13.2c0-2.7 3.1-3.7 3.1-7 2.6 1.5 4.9 4.3 4.9 7a4 4 0 0 1-8 0Z"/>
+      <path d="M5.2 18.8c1.4 1.3 2.7 1.3 4 0s2.7-1.3 4 0 2.7 1.3 4 0"/>
+    </symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24">
+      <rect x="5" y="10" width="14" height="10" rx="2.2"/>
+      <path d="M8.2 10V7.3a3.8 3.8 0 0 1 7.6 0V10"/>
+    </symbol>
+    <symbol id="i-check" viewBox="0 0 24 24">
+      <path d="m4.5 12.5 4.7 4.7 10.3-11"/>
+    </symbol>
+    <symbol id="i-info" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="9"/>
+      <path d="M12 10.5v6M12 7.4v.2"/>
+    </symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24">
+      <path d="M12 3 2.8 20h18.4L12 3Z"/>
+      <path d="M12 9.2v4.7M12 16.8v.2"/>
+    </symbol>
+  </svg>
+
+  <div class="scene" aria-hidden="true">
+    <div class="scene__aurora scene__aurora--one"></div>
+    <div class="scene__aurora scene__aurora--two"></div>
+    <div class="scene__stars"></div>
+    <svg class="scene__village" viewBox="0 0 1600 720" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
+      <defs>
+        <radialGradient id="sc-moon-glow" cx="50%" cy="50%" r="50%">
+          <stop offset="0" stop-color="#f6e4bd" stop-opacity=".28"/>
+          <stop offset=".45" stop-color="#e9d2a3" stop-opacity=".1"/>
+          <stop offset="1" stop-color="#e9d2a3" stop-opacity="0"/>
+        </radialGradient>
+        <linearGradient id="sc-mount-far" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#1c494e"/>
+          <stop offset="1" stop-color="#0a2227"/>
+        </linearGradient>
+        <linearGradient id="sc-mount-near" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#153b40"/>
+          <stop offset="1" stop-color="#081c20"/>
+        </linearGradient>
+        <linearGradient id="sc-snow-ground" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#d5e7e3" stop-opacity=".26"/>
+          <stop offset="1" stop-color="#bfdad7" stop-opacity=".03"/>
+        </linearGradient>
+        <linearGradient id="sc-house-wall" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#5d3d30"/>
+          <stop offset="1" stop-color="#2c1d19"/>
+        </linearGradient>
+        <linearGradient id="sc-tree" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#17433f"/>
+          <stop offset="1" stop-color="#071a1b"/>
+        </linearGradient>
+        <linearGradient id="sc-window" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#ffe4a3"/>
+          <stop offset="1" stop-color="#f4a94e"/>
+        </linearGradient>
+        <filter id="sc-soft" x="-30%" y="-30%" width="160%" height="160%">
+          <feGaussianBlur stdDeviation="22"/>
+        </filter>
+        <filter id="sc-glow" x="-100%" y="-100%" width="300%" height="300%">
+          <feGaussianBlur stdDeviation="9"/>
+        </filter>
+      </defs>
+
+      <g fill="#f4e5c4" opacity=".55">
+        <circle cx="180" cy="112" r="1.7"/><circle cx="330" cy="70" r="1.2"/><circle cx="470" cy="150" r="1.5"/>
+        <circle cx="640" cy="88" r="1.4"/><circle cx="760" cy="166" r="1.1"/><circle cx="920" cy="80" r="1.6"/>
+        <circle cx="1030" cy="190" r="1.2"/><circle cx="1120" cy="80" r="1.4"/><circle cx="1390" cy="95" r="1.5"/>
+        <circle cx="1480" cy="180" r="1.1"/><circle cx="1530" cy="78" r="1.3"/><circle cx="560" cy="52" r="1.1"/>
+        <circle cx="240" cy="228" r="1"/><circle cx="860" cy="262" r="1.2"/>
+      </g>
+
+      <path d="M0 396 142 246 254 352 388 184 522 354 662 232 800 366 944 208 1068 354 1216 250 1342 350 1474 202 1600 322V540H0Z" fill="url(#sc-mount-far)" opacity=".72"/>
+      <path d="M388 184 448 250 418 246 464 302 430 292 468 342 400 322 342 302 366 250 320 254Z" fill="#dcebe6" opacity=".2"/>
+      <path d="M944 208 1006 270 972 263 1018 323 984 311 1026 360 954 338 898 322 920 267 876 270Z" fill="#dcebe6" opacity=".18"/>
+      <path d="M1474 202 1530 254 1502 250 1540 302 1510 294 1600 356 1600 380 1490 312 1432 300 1458 252 1410 252Z" fill="#dcebe6" opacity=".14"/>
+
+      <path d="M0 498C164 438 310 462 462 490 632 522 804 466 984 472 1184 478 1358 520 1600 462V720H0Z" fill="#0c282d"/>
+      <path d="M0 560C210 508 368 534 546 566 760 604 932 548 1124 560 1312 572 1468 596 1600 566V720H0Z" fill="#081e22"/>
+      <path d="M0 610C210 558 392 592 590 616 802 642 1018 602 1226 612 1408 622 1528 628 1600 616V720H0Z" fill="url(#sc-snow-ground)"/>
+
+      <g opacity=".84">
+        <g transform="translate(212 484)">
+          <rect x="0" y="36" width="148" height="92" rx="3" fill="url(#sc-house-wall)"/>
+          <path d="M-20 42 74 -20 168 42Z" fill="#2c1d1a"/>
+          <path d="M-20 42 74 -20 168 42 148 42 74 3 0 42Z" fill="#dbe9e3" opacity=".82"/>
+          <rect x="112" y="-6" width="18" height="38" fill="#2a1c19"/>
+          <rect x="108" y="-12" width="26" height="8" rx="2" fill="#dce9e3" opacity=".75"/>
+          <g filter="url(#sc-glow)" opacity=".42">
+            <rect x="30" y="61" width="26" height="30" rx="3" fill="#ffb457"/>
+            <rect x="87" y="61" width="26" height="30" rx="3" fill="#ffb457"/>
+          </g>
+          <rect x="30" y="61" width="26" height="30" rx="3" fill="url(#sc-window)"/>
+          <rect x="87" y="61" width="26" height="30" rx="3" fill="url(#sc-window)"/>
+          <path d="M43 61v30M30 76h26M100 61v30M87 76h26" stroke="#3a2119" stroke-width="2.2"/>
+          <rect x="57" y="92" width="30" height="36" rx="2" fill="#1d1311"/>
+          <circle cx="80" cy="111" r="1.7" fill="#e8c581"/>
+          <path d="M-16 42h176" stroke="#e1eee9" stroke-width="6" stroke-linecap="round" opacity=".4"/>
+        </g>
+        <g transform="translate(1230 520) scale(.88)">
+          <rect x="0" y="36" width="150" height="94" rx="3" fill="url(#sc-house-wall)"/>
+          <path d="M-20 42 75 -24 170 42Z" fill="#2c1d1a"/>
+          <path d="M-20 42 75 -24 170 42 149 42 75 0 1 42Z" fill="#dbe9e3" opacity=".78"/>
+          <rect x="106" y="-4" width="18" height="38" fill="#2a1c19"/>
+          <rect x="102" y="-10" width="26" height="8" rx="2" fill="#dce9e3" opacity=".7"/>
+          <g filter="url(#sc-glow)" opacity=".36">
+            <rect x="28" y="63" width="27" height="29" rx="3" fill="#ffb457"/>
+            <rect x="92" y="63" width="27" height="29" rx="3" fill="#ffb457"/>
+          </g>
+          <rect x="28" y="63" width="27" height="29" rx="3" fill="url(#sc-window)"/>
+          <rect x="92" y="63" width="27" height="29" rx="3" fill="url(#sc-window)"/>
+          <path d="M41.5 63v29M28 77.5h27M105.5 63v29M92 77.5h27" stroke="#3a2119" stroke-width="2.2"/>
+          <rect x="58" y="94" width="30" height="36" rx="2" fill="#1d1311"/>
+          <path d="M-16 42h182" stroke="#e1eee9" stroke-width="6" stroke-linecap="round" opacity=".36"/>
+        </g>
+      </g>
+
+      <g opacity=".9">
+        <g transform="translate(86 486) scale(1.45)">
+          <path d="M0 84 28 0 56 84Z" fill="url(#sc-tree)"/>
+          <path d="M0 84 28 0 56 84Z" fill="url(#sc-tree)"/>
+          <path d="M28 12 45 56 38 53 49 82H20L30 62 23 64Z" fill="#dcebe4" opacity=".15"/>
+          <rect x="25" y="82" width="6" height="17" fill="#201611"/>
+        </g>
+        <g transform="translate(470 512) scale(1.15)">
+          <path d="M0 84 28 0 56 84Z" fill="url(#sc-tree)"/>
+          <path d="M28 12 45 56 38 53 49 82H20L30 62 23 64Z" fill="#dcebe4" opacity=".13"/>
+          <rect x="25" y="82" width="6" height="17" fill="#201611"/>
+        </g>
+        <g transform="translate(1080 492) scale(1.32)">
+          <path d="M0 84 28 0 56 84Z" fill="url(#sc-tree)"/>
+          <path d="M28 12 45 56 38 53 49 82H20L30 62 23 64Z" fill="#dcebe4" opacity=".12"/>
+          <rect x="25" y="82" width="6" height="17" fill="#201611"/>
+        </g>
+        <g transform="translate(1440 512) scale(1.18)">
+          <path d="M0 84 28 0 56 84Z" fill="url(#sc-tree)"/>
+          <path d="M28 12 45 56 38 53 49 82H20L30 62 23 64Z" fill="#dcebe4" opacity=".13"/>
+          <rect x="25" y="82" width="6" height="17" fill="#201611"/>
+        </g>
+        <g transform="translate(610 552) scale(.82)">
+          <path d="M0 84 28 0 56 84Z" fill="url(#sc-tree)"/>
+          <rect x="25" y="82" width="6" height="17" fill="#201611"/>
+        </g>
+        <g transform="translate(980 566) scale(.9)">
+          <path d="M0 84 28 0 56 84Z" fill="url(#sc-tree)"/>
+          <rect x="25" y="82" width="6" height="17" fill="#201611"/>
+        </g>
+      </g>
+
+      <path d="M0 640C154 612 292 620 430 640 612 666 790 634 972 638 1170 642 1380 670 1600 630V720H0Z" fill="#06181b" opacity=".82"/>
+      <g opacity=".2" filter="url(#sc-soft)">
+        <ellipse cx="300" cy="544" rx="210" ry="44" fill="#ffbb66"/>
+        <ellipse cx="1400" cy="572" rx="170" ry="34" fill="#ffbb66"/>
+      </g>
+    </svg>
+    <canvas id="snowCanvas" class="scene__snow" aria-hidden="true"></canvas>
+    <div class="scene__vignette"></div>
+  </div>
+
+  <div id="app" class="app" hidden>
+    <header class="topbar">
+      <div class="brand" aria-label="融雪交换">
+        <button class="brand__seal" type="button" data-ui="open-secrets" aria-label="打开雪夜秘密匣" title="雪夜秘密匣">
+          <svg class="icon" aria-hidden="true"><use href="#i-snow"></use></svg>
+        </button>
+        <div class="brand__text">
+          <span class="brand__title">融雪交换</span>
+          <span class="brand__sub">A Cozy Christmas Exchange</span>
+        </div>
+      </div>
+      <div class="topbar__actions">
+        <span class="topbar__candle" id="topCandle" aria-live="polite"></span>
+        <button class="ghost-btn" id="headerRulesBtn" type="button" data-ui="open-rules" aria-label="打开规则书">
+          <svg class="icon" aria-hidden="true"><use href="#i-book"></use></svg>
+          <span>规则书</span>
+        </button>
+        <button class="ghost-btn" id="headerRestartBtn" type="button" data-ui="restart" aria-label="重新开局">
+          <svg class="icon" aria-hidden="true"><use href="#i-restart"></use></svg>
+          <span>重新开局</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="stage">
+      <section class="playfield" aria-label="雪礼交换桌">
+        <div id="turnBar" class="turnbar"></div>
+        <div id="players" class="players"></div>
+      </section>
+      <aside class="sidebar" aria-label="蜡烛与记录">
+        <section id="candleCard" class="panel candle-card"></section>
+        <section id="logCard" class="panel log-card">
+          <div class="log-card__head">
+            <div>
+              <p class="eyebrow">BY THE FIRE</p>
+              <h2 class="panel-title">炉边纪事</h2>
+            </div>
+            <svg class="icon icon--soft" aria-hidden="true"><use href="#i-sparkle"></use></svg>
+          </div>
+          <div id="logList" class="log-list" role="log" aria-live="polite" aria-label="游戏事件记录"></div>
+        </section>
+      </aside>
+    </main>
+
+    <div id="dock" class="dock" aria-label="本回合行动"></div>
+  </div>
+
+  <div id="toastStack" class="toast-stack" aria-live="polite" aria-atomic="false"></div>
+  <div id="secretToastStack" class="secret-toast-stack" aria-live="polite" aria-atomic="false"></div>
+
+  <div id="overlay" class="overlay" hidden>
+    <div class="overlay__scrim" id="overlayScrim"></div>
+    <div id="confetti" class="confetti" aria-hidden="true"></div>
+    <section id="modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle" tabindex="-1">
+      <div id="modalContent" class="modal__content"></div>
+    </section>
+  </div>
+
+  <script>
+/*__ENGINE__*/
+  </script>
+  <script>
+/*__ART__*/
+  </script>
+  <script>
+/*__AI__*/
+  </script>
+  <script>
+/*__SECRETS__*/
+  </script>
+  <script>
+/*__APP__*/
+  </script>
+</body>
+</html>
