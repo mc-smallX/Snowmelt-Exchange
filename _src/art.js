@@ -144,8 +144,9 @@
   /**
    * 八段蜡烛。每段对应一个剩余回合，烧掉的段落只留下虚线轮廓。
    */
-  function candleSVG(remaining) {
+  function candleSVG(remaining, lang) {
     const rem = Math.max(0, Math.min(8, remaining));
+    const aria = lang === 'en' ? `Candle: ${rem} segments left` : `蜡烛剩余 ${rem} 段`;
     const baseY = 137;
     const step = 13;
     const height = 11;
@@ -183,7 +184,7 @@
     }
 
     return `
-      <svg class="candle-svg" viewBox="0 0 90 170" role="img" aria-label="蜡烛剩余 ${rem} 段" xmlns="http://www.w3.org/2000/svg">
+      <svg class="candle-svg" viewBox="0 0 90 170" role="img" aria-label="${aria}" xmlns="http://www.w3.org/2000/svg">
         <defs>
           <linearGradient id="ss-candle-wax" x1="0" y1="0" x2="1" y2="0">
             <stop offset="0" stop-color="#d5aa6f"/>
@@ -216,9 +217,13 @@
   /**
    * 欢迎页的水晶球：里面有小屋、松树、雪地和礼物。
    */
-  function globeSVG() {
+  function globeSVG(lang) {
+    const isEn = lang === 'en';
+    const aria = isEn
+      ? 'A snow globe containing a little snowy house, pine trees, and several Christmas gifts'
+      : '一只水晶球，里面是雪夜小屋、松树与几件圣诞礼物';
     return `
-      <svg class="welcome__globe" viewBox="0 0 560 610" role="img" aria-label="一只水晶球，里面是雪夜小屋、松树与几件圣诞礼物" xmlns="http://www.w3.org/2000/svg">
+      <svg class="welcome__globe" viewBox="0 0 560 610" role="img" aria-label="${aria}" xmlns="http://www.w3.org/2000/svg">
         <defs>
           <radialGradient id="gl-sky" cx="47%" cy="28%" r="78%">
             <stop offset="0" stop-color="#2d6567"/>
@@ -450,8 +455,14 @@
         <path d="M194 444C210 478 240 495 280 495C320 495 350 478 366 444" fill="none" stroke="url(#gl-rim)" stroke-width="5.5" stroke-linecap="round"/>
         <rect x="214" y="492" width="132" height="78" rx="24" fill="url(#gl-base)" stroke="#b88848" stroke-width="1.5"/>
         <rect x="222" y="500" width="116" height="62" rx="19" fill="url(#gl-plaque)" stroke="rgba(232,197,129,.24)" stroke-width="1"/>
-        <text x="280" y="526" text-anchor="middle" fill="#f2d7a1" font-family="'Songti SC','STSong','Noto Serif SC',serif" font-size="19" letter-spacing="4">融雪交换</text>
-        <path d="M240 538h80" stroke="rgba(232,197,129,.32)" stroke-width="1"/>
+        ${isEn ? `
+          <text x="280" y="519" text-anchor="middle" fill="#f2d7a1" font-family="'Cormorant Garamond','Times New Roman',serif" font-size="11.5" letter-spacing="1.7">SNOWMELT</text>
+          <text x="280" y="532" text-anchor="middle" fill="#f2d7a1" font-family="'Cormorant Garamond','Times New Roman',serif" font-size="10" letter-spacing="2.2">SWAP</text>
+          <path d="M246 541h68" stroke="rgba(232,197,129,.32)" stroke-width="1"/>
+        ` : `
+          <text x="280" y="526" text-anchor="middle" fill="#f2d7a1" font-family="'Songti SC','STSong','Noto Serif SC',serif" font-size="19" letter-spacing="4">融雪交换</text>
+          <path d="M240 538h80" stroke="rgba(232,197,129,.32)" stroke-width="1"/>
+        `}
         <text x="280" y="551" text-anchor="middle" fill="rgba(191,213,205,.62)" font-family="'PingFang SC','Microsoft YaHei',sans-serif" font-size="6.2" letter-spacing="1.7">MERRY &amp; BRIGHT</text>
 
         <!-- 底座两侧的冬青 -->

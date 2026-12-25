@@ -33,6 +33,11 @@
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+html[lang="en"] {
+  --font-heading: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, serif;
+  --font-body: "Avenir Next", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+}
+
 *,
 *::before,
 *::after {
@@ -2131,11 +2136,53 @@ a {
 
 /* ---------- 欢迎页 ---------- */
 .welcome {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
   gap: clamp(8px, 3.5vw, 48px);
   align-items: center;
   min-height: min(76vh, 760px);
+}
+
+.welcome__lang {
+  position: absolute;
+  top: -4px;
+  right: 0;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(5, 22, 23, 0.55);
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  transition: color 0.2s ease, border-color 0.2s ease, background 0.2s ease;
+}
+
+.welcome__lang:hover {
+  border-color: var(--line-strong);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--gold-bright);
+}
+
+.welcome__lang .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.lang-btn {
+  white-space: nowrap;
 }
 
 .welcome__copy {
@@ -5485,5 +5532,58 @@ a {
 
   .tutorial-panel__tip {
     font-size: 11px;
+  }
+}
+
+@media (max-width: 560px) {
+  .lang-btn {
+    display: inline-flex;
+    width: auto;
+    padding: 0 9px;
+    gap: 5px;
+  }
+
+  .lang-btn span {
+    display: inline;
+  }
+
+  .welcome__lang {
+    top: 0;
+    right: 0;
+    padding: 6px 10px;
+  }
+}
+
+@media (max-width: 380px) {
+  .brand__title {
+    font-size: 15px;
+    letter-spacing: 0.05em;
+  }
+}
+
+@media (max-width: 340px) {
+  .brand__title {
+    font-size: 14px;
+  }
+
+  .lang-btn {
+    width: 36px;
+    padding: 0;
+  }
+
+  .lang-btn span {
+    display: none;
+  }
+}
+
+.welcome__title--en {
+  font-size: clamp(52px, 6.3vw, 94px);
+  letter-spacing: 0.005em;
+  line-height: 1.02;
+}
+
+@media (max-width: 560px) {
+  .welcome__title--en {
+    font-size: clamp(50px, 14.2vw, 68px);
   }
 }
